@@ -1,0 +1,29 @@
+# Python environments
+venv/
+.venv/
+.venv-*/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Frontend dependencies
+node_modules/
+dist/
+
+# Confidential credentials
+.env
+.env.*
+!.env.example
+
+# Databases
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+# Archives and backups
+*.zip
+*.bak
+*.log
+stabilization_backups/

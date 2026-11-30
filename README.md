@@ -521,7 +521,7 @@ Airport-Operations-Coordination-Engine/
 ## 1. Clone the Repository
 
 ```bash
-git clone --branch frontend-module-integration --single-branch https://github.com/Saikrishna-2005/Airport-Operations-Coordination-Engine.git
+git clone https://github.com/ansh-ika12/Airport-Operations-Coordination-Engine.git
 ```
 
 ```bash
@@ -593,6 +593,25 @@ npm run dev
 ```
 
 Open the local Vite development URL displayed in the terminal.
+
+## 4. Train and Evaluate the Delay Model
+
+Run these commands from the repository root, in order:
+
+```powershell
+python 01_download_data.py
+python 02_build_dataset.py
+python 04_check_dataset.py
+python 03_train.py
+python run_o3_o5.py
+python -m pytest tests -v
+```
+
+Training generates `models\clf.joblib`, `models\reg.joblib`,
+`models\calibrator.joblib`, `models\meta.joblib`, and
+`data\test_predictions.parquet`. `run_o3_o5.py` evaluates the baseline and
+produces comparison and cutoff tables. Generated data and model files are
+excluded from Git.
 
 ---
 
@@ -700,9 +719,7 @@ Potential future development areas include:
 **External Data:** OpenSky Network, Open-Meteo  
 
 **Repository:**  
-https://github.com/Saikrishna-2005/Airport-Operations-Coordination-Engine
-
-**Active Development Branch:** `frontend-module-integration`
+https://github.com/ansh-ika12/Airport-Operations-Coordination-Engine
 
 ---
 

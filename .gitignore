@@ -6,6 +6,20 @@ __pycache__/
 *.pyc
 .pytest_cache/
 
+# Generated delay-model data and artifacts
+data/
+models/
+
+# Legacy training workspaces
+ml_ojashwee/
+ml_ojashwee.zip
+Kamakshi_ml/
+Kamakshi_ml.zip
+kamakshi_work/
+
+# Jupyter
+.ipynb_checkpoints/
+
 # Frontend dependencies
 node_modules/
 dist/

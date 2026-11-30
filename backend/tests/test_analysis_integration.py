@@ -5,12 +5,18 @@ from unittest.mock import patch
 from datetime import datetime, timezone
 
 import numpy as np
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
+from app.agents import analysis_tools
 from app.agents.analysis_agent import (
     resolve_snapshot_flight_selections,
     run_analysis,
 )
 from app.agents.flight_mapper import map_flight_row
+from app.api import analysis as analysis_api
+from app.analysis_agent import predictor as source_predictor
+from app.core.dependencies import get_current_user
 from app.agents.workflow import (
     analysis_agent_node,
     decision_agent_node,
@@ -736,19 +742,18 @@ class AnalysisIntegrationTests(unittest.TestCase):
         self.assertIsNone(result["model_input"])
         self.assertIsInstance(result["error"], str)
 
-    def test_del_route_is_explicitly_unsupported(self):
+    def test_global_airport_route_is_mapped_for_generalized_analysis(self):
         result = map_flight_row({
             "flight_number": "AI101",
             "airline": "AI",
             "origin_code": "JFK",
             "destination_code": "DEL",
             "scheduled_departure": "2026-12-01T10:00:00",
-            "scheduled_arrival": "2026-12-01T20:00:00",
+            "scheduled_arrival": "2026-12-02T01:00:00",
         })
-        self.assertFalse(result["ok"])
-        self.assertEqual(result["error_type"], "unsupported_route")
-        self.assertIsNone(result["model_input"])
-        self.assertIn("outside", result["error"])
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["model_input"]["origin"], "JFK")
+        self.assertEqual(result["model_input"]["dest"], "DEL")
 
     def test_supported_route_is_mapped_without_loading_model(self):
         result = map_flight_row({
@@ -888,23 +893,147 @@ class AnalysisIntegrationTests(unittest.TestCase):
         database_lookup.assert_not_called()
         self.assertEqual(result["assessments"][0]["error_type"], "not_found")
 
-    def test_unsupported_assessment_never_creates_estimate(self):
+    def test_global_airport_assessment_uses_analysis_model(self):
         with patch("app.agents.analysis_agent.lookup_flight_by_number", return_value={
             "flight_number": "AI101",
             "airline": "AI",
             "origin_code": "JFK",
             "destination_code": "DEL",
             "scheduled_departure": "2026-12-01T10:00:00",
-            "scheduled_arrival": "2026-12-01T20:00:00",
-        }), patch("app.agents.analysis_agent.run_delay_tool") as tool:
+            "scheduled_arrival": "2026-12-02T01:00:00",
+        }), patch("app.agents.analysis_agent.run_delay_tool", return_value={
+            "status": "ok",
+            "delay_probability": 0.42,
+            "expected_delay_minutes": 37.5,
+            "risk_level": "High",
+            "top_factors": [],
+            "warnings": ["Airport-specific accuracy is not validated."],
+            "weather_source": "partly or fully unavailable",
+        }) as tool:
             result = run_analysis(["AI101"])
 
         assessment = result["assessments"][0]
-        self.assertEqual(assessment["status"], "unsupported")
-        self.assertEqual(assessment["error_type"], "unsupported_route")
-        self.assertIsNone(assessment["delay_probability"])
-        self.assertIsNone(assessment["expected_delay_minutes"])
-        tool.assert_not_called()
+        self.assertEqual(assessment["status"], "ok")
+        self.assertEqual(assessment["delay_probability"], 0.42)
+        self.assertIn("not validated", assessment["warnings"][0])
+        tool.assert_called_once()
+
+    def test_delay_tool_delegates_to_user_analysis_agent(self):
+        prediction = {
+            "delay_probability": 0.42,
+            "expected_delay_minutes": 37.5,
+            "risk_level": "High",
+            "top_factors": [],
+            "weather_source": "partly or fully unavailable",
+            "warnings": [],
+            "estimate": True,
+            "disclaimer": "Estimate for decision support only.",
+        }
+        with (
+            patch.object(analysis_tools, "missing_model_files", return_value=[]),
+            patch.object(
+                analysis_tools,
+                "run_analysis_agent",
+                return_value={
+                    "status": "success",
+                    "advisory_only": True,
+                    "predictions": [prediction],
+                },
+            ) as source_agent,
+        ):
+            result = analysis_tools.run_delay_tool({
+                "airline": "DL",
+                "origin": "ATL",
+                "dest": "ORD",
+                "flight_date": "2026-12-25",
+                "sched_dep_time": 1430,
+                "sched_arr_time": 1530,
+                "sched_duration_min": 120,
+                "distance_miles": 606,
+                "feature_provenance": {"origin": "snapshot"},
+            }, "DL123")
+
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(result["delay_probability"], 0.42)
+        model_input = source_agent.call_args.args[0][0]
+        self.assertEqual(model_input["flight_number"], "DL123")
+        self.assertNotIn("feature_provenance", model_input)
+
+    def test_direct_prediction_endpoint_uses_user_analysis_agent(self):
+        app = FastAPI()
+        app.include_router(analysis_api.router)
+        app.dependency_overrides[get_current_user] = lambda: {"user_id": "test"}
+        prediction = {
+            "delay_probability": 0.42,
+            "expected_delay_minutes": 37.5,
+            "risk_level": "High",
+            "top_factors": [],
+            "weather_source": "partly or fully unavailable",
+            "warnings": [],
+            "estimate": True,
+            "disclaimer": "Estimate for decision support only.",
+        }
+        with (
+            patch.object(analysis_api, "model_available", return_value=True),
+            patch.object(
+                analysis_api,
+                "run_analysis_agent",
+                return_value={
+                    "status": "success",
+                    "advisory_only": True,
+                    "predictions": [{"flight_number": "DL123", **prediction}],
+                },
+            ),
+            TestClient(app) as client,
+        ):
+            response = client.post(
+                "/api/analysis/predict",
+                json={
+                    "flight_number": "DL123",
+                    "airline": "DL",
+                    "origin": "ATL",
+                    "dest": "ORD",
+                    "flight_date": "2026-12-25",
+                    "sched_dep_time": 1430,
+                    "sched_arr_time": 1530,
+                    "sched_duration_min": 120,
+                    "distance_miles": 606,
+                },
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.json()["predictions"][0]["delay_probability"],
+            0.42,
+        )
+
+    def test_source_predictor_uses_shared_artifacts_and_global_airport_catalog(self):
+        source_predictor._STATE.clear()
+        with patch.object(
+            source_predictor,
+            "_forecast",
+            side_effect=lambda lat, lon, when, prefix: (
+                {
+                    f"{prefix}{variable}": 0.0
+                    for variable in source_predictor.WEATHER_VARS
+                },
+                True,
+            ),
+        ):
+            result = source_predictor.predict_flight({
+                "airline": "AI",
+                "origin": "JFK",
+                "dest": "DEL",
+                "flight_date": "2026-12-01",
+                "sched_dep_time": 1000,
+                "sched_arr_time": 100,
+                "sched_duration_min": 570,
+                "distance_miles": 7300,
+            })
+
+        self.assertGreaterEqual(result["delay_probability"], 0)
+        self.assertLessEqual(result["delay_probability"], 1)
+        self.assertTrue(any("DEL" in warning for warning in result["warnings"]))
 
     def test_missing_scheduled_times_are_rejected(self):
         result = map_flight_row({

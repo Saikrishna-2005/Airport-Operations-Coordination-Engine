@@ -12,9 +12,6 @@ from app.research_agent.tools.airport_lookup import (
 
 AIRPORTS_CSV = Path(__file__).resolve().parents[1] / "data" / "airports.csv"
 EARTH_RADIUS_MILES = 3958.8
-SUPPORTED_MODEL_AIRPORTS = frozenset({
-    "ATL", "BOS", "DEN", "DFW", "JFK", "LAX", "MIA", "ORD", "SEA", "SFO",
-})
 
 
 def _load_airports():
@@ -109,24 +106,6 @@ def map_flight_row(row: dict) -> dict:
         destination = _iata(row.get("destination_code"))
         if origin == destination:
             raise ValueError("Origin and destination must be different")
-        unsupported = sorted({
-            airport for airport in (origin, destination)
-            if airport not in SUPPORTED_MODEL_AIRPORTS
-        })
-        if unsupported:
-            return {
-                "ok": False,
-                "model_input": None,
-                "notes": [
-                    "This route is outside the model's supported airport domain."
-                ],
-                "error": (
-                    "Unsupported model route: airport(s) "
-                    f"{', '.join(unsupported)} are outside the trained domain "
-                    f"{', '.join(sorted(SUPPORTED_MODEL_AIRPORTS))}."
-                ),
-                "error_type": "unsupported_route",
-            }
 
         airports, _ = _load_airports()
         if origin not in airports or destination not in airports:

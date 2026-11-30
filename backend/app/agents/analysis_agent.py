@@ -13,9 +13,10 @@ from app.delay_model.predictor import MODEL_DOMAIN, MODEL_IDENTIFIER
 log = logging.getLogger("analysis_agent")
 MAX_FLIGHTS = 10
 LIMITATIONS_TEXT = (
-    "The model is decision support only and is geographically limited to the "
-    "2023 US domestic domain. The classifier target definition is not recorded "
-    "in the available artifact metadata, so its calibrated probability is not "
+    "The model is decision support only and was trained on 2023 US domestic "
+    "flights. Airport, route, and airline accuracy outside the training data "
+    "is not validated. The classifier target definition is not recorded in "
+    "the available artifact metadata, so its calibrated probability is not "
     "a verified probability for a specific delay threshold."
 )
 

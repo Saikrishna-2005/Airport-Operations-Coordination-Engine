@@ -1,7 +1,8 @@
 import logging
 
+from app.analysis_agent.agent import run_analysis_agent
+from app.analysis_agent.schemas import FlightPredictionInput
 from app.delay_model.config import missing_model_files
-from app.delay_model.predictor import ModelUnavailableError, predict_flight
 
 log = logging.getLogger("analysis_tools")
 
@@ -17,9 +18,23 @@ def run_delay_tool(flight: dict, label: str = "") -> dict:
         log.warning("delay tool [%s]: %s", label, message)
         return {"status": "failed", "error": message, "error_type": "model_unavailable"}
     try:
-        result = predict_flight(flight)
-        return {"status": "ok", "error": None, "error_type": None, **result}
-    except ModelUnavailableError as exc:
+        input_fields = FlightPredictionInput.model_fields
+        model_input = {
+            key: value for key, value in flight.items() if key in input_fields
+        }
+        if label:
+            model_input["flight_number"] = label
+        result = run_analysis_agent([model_input])
+        predictions = result.get("predictions")
+        if not isinstance(predictions, list) or len(predictions) != 1:
+            raise ValueError("Analysis Agent did not return exactly one prediction.")
+        return {
+            "status": "ok",
+            "error": None,
+            "error_type": None,
+            **predictions[0],
+        }
+    except FileNotFoundError as exc:
         log.warning("delay tool [%s]: model unavailable: %s", label, exc)
         return {"status": "failed", "error": str(exc), "error_type": "model_unavailable"}
     except Exception as exc:

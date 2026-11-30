@@ -20,7 +20,7 @@ export default function AirportBoard({ airport, timezone, onFlightSelected }) {
   const [board, setBoard] = useState(() => getAirportBoardState(airport)?.board || null);
   const [runways, setRunways] = useState(() => getAirportBoardState(airport)?.runways || null);
   const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
+  const [loadingByKind, setLoadingByKind] = useState({ board: false, runways: false });
   const [tab, setTab] = useState(() => getAirportBoardState(airport)?.tab || "arrival");
   const [query, setQuery] = useState(() => getAirportBoardState(airport)?.query || "");
   const [terminal, setTerminal] = useState(() => getAirportBoardState(airport)?.terminal || "");
@@ -43,7 +43,7 @@ export default function AirportBoard({ airport, timezone, onFlightSelected }) {
     if (!airport || locks.current[kind]) return null;
     locks.current[kind] = true;
     const attemptedAt = new Date();
-    setBusy(true);
+    setLoadingByKind((current) => ({ ...current, [kind]: true }));
     setError("");
     if (kind === "board" && refreshMode !== "read") {
       setRefreshAttempt({ at: attemptedAt, outcome: "pending", errors: [] });
@@ -82,17 +82,22 @@ export default function AirportBoard({ airport, timezone, onFlightSelected }) {
     } catch (requestError) {
       if (!mounted.current) return;
       const detail = requestError.response?.data?.detail;
-      setError(`${typeof detail === "string" ? detail : "Request failed. Check backend/provider availability."} Previous snapshot, if any, retained.`);
+      const message = typeof detail === "string"
+        ? detail
+        : detail?.message || requestError.message || "Request failed. Check backend/provider availability.";
+      setError(`${message} Previous snapshot, if any, retained.`);
       if (kind === "board" && refreshMode !== "read") {
         setRefreshAttempt({
           at: attemptedAt,
           outcome: "request_failed",
-          errors: [{ message: typeof detail === "string" ? detail : requestError.message }],
+          errors: [{ message }],
         });
       }
     } finally {
       locks.current[kind] = false;
-      if (mounted.current) setBusy(Object.values(locks.current).some(Boolean));
+      if (mounted.current) {
+        setLoadingByKind((current) => ({ ...current, [kind]: false }));
+      }
     }
   }, [airport]);
 
@@ -321,10 +326,26 @@ export default function AirportBoard({ airport, timezone, onFlightSelected }) {
       </p>
 
       <div className="flex flex-wrap items-center gap-2">
-        <button className={buttonClass} disabled={busy} onClick={() => load("board", "manual")} title="Requests a provider refresh, subject to backend quota, cooldown, and in-flight protections.">Check flights and gates</button>
-        <button className={buttonClass} disabled={busy} onClick={() => load("runways")}>Update local runway reports</button>
+        <button
+          type="button"
+          className={buttonClass}
+          disabled={loadingByKind.board}
+          onClick={() => load("board", "manual")}
+          title="Requests a provider refresh, subject to backend quota, cooldown, and in-flight protections."
+        >
+          {loadingByKind.board ? "Checking flights and gates…" : "Check flights and gates"}
+        </button>
+        <button
+          type="button"
+          className={buttonClass}
+          disabled={loadingByKind.runways}
+          onClick={() => load("runways")}
+        >
+          {loadingByKind.runways ? "Loading runway reports…" : "Update local runway reports"}
+        </button>
       </div>
-      {busy && <p role="status">Loading airport data…</p>}
+      {loadingByKind.board && <p role="status">Checking flight and gate reports…</p>}
+      {loadingByKind.runways && <p role="status">Loading local runway reports…</p>}
       {board && (
         <p className="text-xs text-slate-400">
           Last refresh attempt: {refreshAttempt

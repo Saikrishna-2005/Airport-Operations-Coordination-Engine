@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Activity,
-  AlertTriangle,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
@@ -801,10 +800,6 @@ export default function DecisionManagementQueue({ userRole }) {
         </div>
       </details>
 
-      <p className="flex items-start gap-2 px-1 text-xs leading-5 text-slate-500">
-        <AlertTriangle size={15} className="mt-0.5 shrink-0 text-amber-400" />
-        Grouping changes presentation only. Individual findings, proposal IDs, approval versions, and audit records remain independent. Review actions use the existing authenticated proposal endpoint.
-      </p>
     </section>
   );
 }

@@ -363,6 +363,8 @@ The Research Agent is now integrated into the existing FastAPI/LangGraph backend
 
 The Analysis Agent is controlled by `ANALYSIS_AGENT_ENABLED`. The normal `.env` currently keeps it disabled; enable it only for the process being started. Use `backend\venv\Scripts\python.exe`, not `.venv-analysis`.
 
+Predictions use the implementation in `app/analysis_agent/`, exposed through the authenticated `POST /api/analysis/predict` endpoint and the AI Decisions page. Its model artifacts and airport catalogue are reused from the existing repository data, not duplicated. The workflow retains snapshot normalization for the Resource Agent; predictions for airports and airlines outside the training data carry accuracy warnings.
+
 The model loader checks the pinned runtime versions and SHA-256 hashes for `clf.joblib`, `reg.joblib`, `calibrator.joblib`, and `meta.joblib`. `requirements-analysis.txt` includes the base requirements and the exact model dependency pins. Do not reinstall a compatible environment; if a required package is missing, install and check it from the repository root:
 
 ```powershell

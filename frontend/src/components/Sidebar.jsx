@@ -61,14 +61,14 @@ export default function Sidebar({ userRole }) {
   ];
 
   return (
-    <aside className="flex min-h-screen w-64 shrink-0 flex-col border-r border-slate-800 bg-slate-950 p-5 text-white">
+    <aside className="aoce-sidebar flex min-h-screen w-64 shrink-0 flex-col border-r border-slate-800 bg-slate-950 p-5 text-white">
 
       <div className="mb-10">
         <div className="mb-2 flex items-center gap-3">
           <Plane className="text-sky-400" size={28} />
 
           <span className="text-lg font-bold">
-            AirportOps
+            AOCE
           </span>
         </div>
 

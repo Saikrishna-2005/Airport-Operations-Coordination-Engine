@@ -11,7 +11,7 @@ export default function Header() {
   }
 
   return (
-    <header className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 bg-slate-950 px-6 py-5 text-white">
+    <header className="aoce-header flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 bg-slate-950 px-6 py-5 text-white">
       <div>
         <div className="mb-1 flex items-center gap-2 text-xs font-semibold uppercase tracking-widest text-sky-400">
           <Plane size={15} />

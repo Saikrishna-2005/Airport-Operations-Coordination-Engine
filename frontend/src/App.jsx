@@ -1,3 +1,4 @@
+import "./AviationTheme.css";
 import {
   BrowserRouter,
   Routes,
@@ -215,14 +216,14 @@ function ProtectedLayout() {
   // ==========================================================
 
   return (
-    <div className="min-h-screen bg-slate-950 text-white">
-      <div className="flex">
+    <div className="aoce-app min-h-screen bg-slate-950 text-white">
+      <div className="aoce-shell flex">
         <Sidebar userRole={currentUser.role} />
 
-        <div className="min-w-0 flex-1">
+        <div className="aoce-workspace min-w-0 flex-1">
           <Header />
 
-          <main className="p-6">
+          <main className="aoce-content p-6">
             <Routes>
               <Route
                 path="/"

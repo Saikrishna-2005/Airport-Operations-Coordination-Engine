@@ -1,726 +1,309 @@
-# ✈️ Airport Operations Coordination Engine
-### AI Agent Coordination & Decision Engine
+# ✈️ Airport Operations Coordination Engine (AOCE)
 
-An AI-powered airport operations coordination platform designed to improve operational awareness, assess flight risks, coordinate airport resources, and support informed operational decision-making through intelligent agents and rule-based validation.
+### AI-Powered Airport Operations and Decision Support Platform
 
----
+AOCE is a full-stack, multi-agent application designed to assist airport operations teams in monitoring flights, assessing disruptions, coordinating resources and generating evidence-based operational recommendations. It combines aviation and weather data, AI-assisted planning, deterministic rules and human approval workflows in a unified interface.
 
-## 📌 Project Overview
+![Python](https://img.shields.io/badge/Python-Backend-3776AB) ![FastAPI](https://img.shields.io/badge/FastAPI-API-009688) ![React](https://img.shields.io/badge/React-Frontend-61DAFB) ![SQLite](https://img.shields.io/badge/SQLite-Database-003B57) ![Gemini](https://img.shields.io/badge/Google-Gemini-4285F4)
 
-The Airport Operations Coordination Engine is an intelligent coordination platform that combines AI agents, operational tools, rule-based decision support, and human approval mechanisms.
+**Project status:** Integrated academic project implementation completed and regression-tested. Real-world operational readiness remains subject to authoritative data, configuration and validation.
 
-The system aims to assist airport operations teams in monitoring flight activities, identifying operational risks, coordinating airport resources, and generating actionable recommendations.
+## Project Objectives
 
-The project is developed incrementally through milestones.
+- Monitor airport flight operations and weather conditions.
+- Identify flight delays and operational risks using available evidence.
+- Coordinate specialized AI agents through structured workflows.
+- Generate recommendations specific to selected affected flights.
+- Support gate, staff and resource coordination.
+- Validate proposed actions and maintain human oversight and auditability.
 
-### Project Development
+## Key Features
 
-| Milestone | Focus | Status |
-|---|---|---|
-| Milestone 1 | Agent Foundation | Completed |
-| Milestone 2 | Tool Integration & Action Execution | Developed and tested |
-| Future Milestones | Advanced coordination and operational optimization | Planned |
-
----
-
-# 🏗️ Milestone 1 – Agent Foundation
-
-Milestone 1 established the foundational AI agent architecture, backend services, operational modules, and React frontend.
-
-## 1. AI Planning Agent
-
-- AI-powered planning capabilities.
-- LangChain integration.
-- LangGraph-based workflow orchestration.
-- Gemini LLM integration.
-- Structured planning outputs.
-- Operational recommendation generation.
-
-## 2. Flight Management System
-
-- Flight information management.
-- Flight monitoring.
-- Flight risk assessment.
-- Flight priority management.
-- Flight dependency analysis.
-- Flight impact simulation.
-
-## 3. Weather Monitoring
-
-- Weather data integration.
-- Rainfall monitoring.
-- Weather-related operational risk assessment.
-- Weather impact analysis.
-
-## 4. Airport Resource Management
-
-- Gate management.
-- Gate availability checking.
-- Staff management.
-- Staff allocation.
-- Staff shift management.
-- Resource coordination.
-
-## 5. Operational Monitoring
-
-- Operational Pulse Dashboard.
-- Flight risk visualization.
-- Operational status monitoring.
-- AI recommendation interface.
-- Flight priority board.
-
-## 6. Authentication and User Management
-
-- User authentication.
-- JWT-based security.
-- Role-based access control.
-- Pilot and administrator workflows.
-- Protected API endpoints.
-
-## 7. Frontend Development
-
-React-based interface featuring:
-
-- Dashboard.
-- Flight Operations.
-- AI Decisions.
-- Agent Monitoring.
-- Resource Management.
-- Staff Management.
-- Weather Monitoring.
-- User Management.
-
----
-
-# 🚀 Milestone 2 – Tool Integration & Action Execution
-
-Milestone 2 extends the foundational architecture by integrating external data providers, operational validation tools, decision-support rules, AI-generated action proposals, and human approval workflows.
-
-## 1. Research Agent Integration
-
-A dedicated Research Agent was integrated into the backend to gather and analyze external operational information.
-
-### Technologies and Integrations
-
-- OpenSky Network API.
-- OpenSky OAuth2 authentication.
-- Open-Meteo Weather API.
-- Gemini LLM.
-- LangGraph orchestration.
-
-### Research Agent Capabilities
-
-- Flight-related research.
-- Aircraft state information retrieval.
-- Airport information lookup.
-- Weather information retrieval.
-- External data integration.
-- Research result synthesis.
-- Partial-success handling when external data is incomplete.
-
-The Research Agent uses configurable data providers and integrates research findings into the airport operational workflow.
-
-## 2. Operational Rule Engine
-
-A rule-based validation engine was extended to evaluate operational conditions independently of AI-generated recommendations.
-
-### Implemented Rules
-
-| Rule ID | Rule Name | Purpose |
-|---|---|---|
-| RULE-001 | Flight Delay Risk | Identifies operational risks associated with flight delays. |
-| RULE-002 | Heavy Rainfall Risk | Identifies heavy rainfall-related operational risks. |
-| RULE-003 | Runway Availability Risk | Evaluates runway availability information. |
-| RULE-004 | Gate Double-Booking Detection | Detects overlapping gate assignments. |
-| RULE-007 | Crew/Staff Availability Validation | Checks staff availability and shift coverage. |
-| RULE-008 | Operational Permission Validation | Validates application-level permission requests. |
-| RULE-009 | Grant/Hold/Delay Decision Support | Combines rule evaluation results into an advisory decision. |
-
-### Deferred Rules
-
-| Rule ID | Reason |
+| Module | Functionality |
 |---|---|
-| RULE-005 | Requires actual runway slot assignment data. |
-| RULE-006 | Requires authoritative aircraft separation parameters. |
+| Operational Dashboard | Airport operational overview, flight priorities and risk indicators |
+| Flight Operations | Arrival and departure information, flight monitoring and reported delays |
+| Weather & Alerts | Weather monitoring and weather-related risk screening |
+| Gates & Resources | Recorded gate assignments and resource availability checks |
+| Resource Management | Evidence-based resource coordination and feasibility assessment |
+| Staff Allocation | Staff records, shifts and allocation management |
+| AI Decisions | Affected-flight planning and structured operational recommendations |
+| Decision Management Queue | Explicit assessment, grouped findings, review and revalidation history |
+| Agent Monitoring | Saved agent workflow and execution summaries |
+| Action Proposals | Validated recommendations and administrator approval or rejection |
+| User Management | JWT authentication and role-based access control |
+| Memory Management | Operational incident, decision and action records |
 
-These rules are deferred until the required operational data and authoritative parameters are available.
+## Multi-Agent Architecture
 
-## 3. Decision Support Engine
+| Agent | Responsibility |
+|---|---|
+| Research Agent | Retrieves and validates flight, weather and local operational evidence |
+| Analysis Agent | Supports delay-risk inference when compatible ML artifacts, features and configuration are available |
+| Resource Agent | Assesses recorded gate, staff and resource constraints without reserving resources |
+| Planning Agent | Produces structured mitigation plans using Gemini when permitted, with deterministic fallback when necessary |
+| Decision Agent | Combines operational findings into advisory recommendations and decision cases |
+| Action Proposal Generator | Produces supported action proposals for validation and human review |
 
-RULE-009 combines the results of the required operational rules.
+The application distinguishes model-generated results from deterministic fallback results. Missing evidence, disabled inference and incomplete resource information are not treated as successful operational validation.
 
-It produces one of three decisions:
+## System Architecture
 
-- **GRANT:** All required validations have been evaluated successfully without triggering operational risk conditions.
-- **HOLD:** A non-delay operational risk is detected, or required information is missing or not evaluated.
-- **DELAY:** A delay-related operational risk is detected.
+```mermaid
+flowchart TD
+    UI[React Frontend] --> API[FastAPI Backend]
+    API --> AUTH[JWT and Role-Based Access]
+    API --> WF[Workflow Orchestration]
+    WF --> R[Research Agent]
+    R --> DATA[Cirium / Weather / Local Records]
+    R --> A[Analysis Agent]
+    R --> RES[Resource Agent]
+    R --> RULE[Operational Rule Engine]
+    A --> P[Planning Agent]
+    RES --> P
+    RULE --> P
+    P --> D[Decision Support]
+    D --> G[Action Proposal Generator]
+    G --> S[Safety Validator]
+    S --> H[Administrator Review]
+    H --> AUD[Audit Logging]
+    API --> DB[(SQLite)]
+    AUD --> DB
+```
 
-The decision-support engine is advisory only.
+The diagram represents the logical architecture, not an exact runtime execution sequence.
 
-Missing or unavailable information is not automatically treated as a successful validation.
+## Operational Workflow
 
-## 4. AI Action Proposal Generator
+1. Sign in and select the airport.
+2. Review available flight and weather information.
+3. Open AI Decisions and enter the airport code, disruption details and affected flight numbers.
+4. Run the planning workflow. The planning objective is generated internally.
+5. Research, analysis, resource assessment and operational rules contribute available evidence to the workflow.
+6. Review structured findings and mitigation recommendations for the selected flights.
+7. Generate action proposals and submit validated proposals for administrator review.
+8. Approve or reject proposals and retain the review history and audit trail.
 
-An AI-powered Action Proposal Generator was implemented using Gemini structured output.
+The simplified planning form does not require manual gate-conflict, resource-capacity or planning-objective inputs. Internal validation remains part of the workflow. The Decision Management Queue waits for an explicit **Assess** action instead of automatically submitting assessments on page load or selection.
 
-Capabilities:
+## Operational Rule Engine
 
-- Generates operational action proposals from workflow results.
-- Uses research findings and rule evaluation results.
-- Identifies missing or incomplete operational evidence.
-- Generates supported action recommendations.
-- Integrates with the Safety Validator.
-- Stores generated proposals in SQLite.
+| Rule | Name | Purpose |
+|---|---|---|
+| RULE-001 | Flight Delay Risk | Screens reported flight delays |
+| RULE-002 | Heavy Rainfall Risk | Screens rainfall-related risks |
+| RULE-003 | Runway Availability Risk | Evaluates available runway status evidence |
+| RULE-004 | Gate Double-Booking Detection | Checks recorded overlapping gate assignments |
+| RULE-007 | Crew/Staff Availability Validation | Checks staff availability and shift coverage |
+| RULE-008 | Operational Permission Validation | Validates application-level permission requests |
+| RULE-009 | Grant/Hold/Delay Decision Support | Combines rule findings into advisory decisions |
 
-### Supported Action Types
+RULE-005 (runway slot assignment) and RULE-006 (aircraft separation) remain deferred pending authoritative operational data.
+
+Decision support distinguishes **GRANT**, **HOLD** and **DELAY**. These are application-level advisory classifications, not official clearances. Missing required evidence must not be interpreted as a passed rule.
+
+## Aviation Data and Weather Integration
+
+- **Cirium:** Configured flight-status provider for arrival/departure snapshots, reported schedules, estimates, delays and available gate information.
+- **Open-Meteo:** Weather observations and forecasts for operational screening; not a certified aviation weather source.
+- **OpenSky Network:** Configurable aircraft-state integration where enabled; not a complete commercial flight scheduling source.
+- **SQLite:** Persistent operational records, workflows, proposals, audit history and cached evidence.
+
+### Snapshot and API Quota Protection
+
+Cirium snapshots retain provider and cache timestamps. Responses distinguish `LIVE`, `FRESH_CACHED`, `STALE_CACHED`, `PARTIAL` and `UNAVAILABLE`. Snapshot-only reads avoid provider requests. Explicit refreshes remain subject to configured request budgets, cooldowns, response validation and concurrent-request protection. Stale evidence is identified rather than presented as current operational information.
+
+## Machine Learning and AI
+
+AOCE includes an Analysis Agent integration for flight-delay prediction. Local model artifacts must be compatible with the expected feature schema and inference configuration. A disabled or unavailable model does not produce successful predictions; flight records and predictions are counted separately.
+
+Google Gemini, LangChain, LangGraph and Pydantic support structured AI planning and recommendations. Model invocation is subject to the relevant evidence and configuration policies; deterministic fallback preserves advisory functionality when model generation is unavailable or not permitted.
+
+## Action Proposals and Human Review
+
+Supported action types:
 
 - `request_gate_reallocation`
 - `request_staff_reallocation`
 - `notify_operations_team`
 - `recommend_flight_review`
 
-## 5. Safety Validator
+The Safety Validator checks action types, target flights, required payload fields, risk levels and other proposal constraints. Validated proposals enter the administrator review workflow with pending, approved or rejected status. Review events are recorded in the audit trail.
 
-The Safety Validator checks AI-generated action proposals before they enter the approval workflow.
+**Approval is not execution.** An approved recommendation does not automatically change a gate, staff assignment, flight schedule or airport operation. Execution status may remain `NOT_STARTED` for advisory proposals.
 
-Validation includes:
+## Technology Stack
 
-- Supported action type verification.
-- Description validation.
-- Target flight validation.
-- Required payload validation.
-- Unexpected payload detection.
-- Empty and null value checks.
-- Staff quantity validation.
-- Risk-level validation.
+| Layer | Technologies |
+|---|---|
+| Frontend | React, JavaScript, Vite, Tailwind CSS, Axios, React Router |
+| Backend | Python, FastAPI, Uvicorn, Pydantic |
+| AI and orchestration | Google Gemini, LangChain, LangGraph |
+| Machine learning | Python, scikit-learn, LightGBM, joblib (model integration) |
+| Database | SQLite, SQLAlchemy |
+| Authentication | JWT, Python-JOSE, role-based access control |
+| External APIs | Cirium, Open-Meteo, configurable OpenSky Network |
+| Testing | Pytest, frontend test suite, Playwright |
+| Development | Git, GitHub, Visual Studio Code, PowerShell |
 
-Only validated proposals are eligible for the human review workflow.
-
-## 6. Human Approval Workflow
-
-A human approval mechanism was integrated to ensure that operational action proposals are reviewed by authorized application users.
-
-### Workflow
-
-1. AI workflow produces operational findings.
-2. Action Proposal Generator generates recommendations.
-3. Safety Validator validates the proposals.
-4. Validated proposals are stored in SQLite.
-5. Administrator reviews the proposals.
-6. Administrator approves or rejects the proposal.
-7. Review information is recorded in the database.
-8. Audit events are generated.
-
-### Approval Status
-
-- Pending
-- Approved
-- Rejected
-
-Approval does not automatically execute the proposed operational action.
-
-## 7. Audit Logging
-
-Audit logging was extended to record important events associated with action proposal generation and review.
-
-Examples:
-
-- `AI_ACTION_PROPOSED`
-- `AI_ACTION_APPROVED`
-- `AI_ACTION_REJECTED`
-
-This provides traceability for the application-level approval process.
-
-## 8. AOCE Decision Agent
-
-The AI Decisions page includes an explicit **Analyze operations** action. It reads
-the selected airport's existing airport-board snapshot, weather-tool response
-(using its existing cache where available),
-and application-local SQLite flight/dependency records. The board's existing
-cache and Cirium quota controls remain in effect. The analysis does not query
-OpenSky.
-
-Deterministic findings are versioned and include evidence IDs, source/provider,
-retrieval and event timestamps, cache/freshness indicators, and missing-data
-limitations. The current rules cover reported delay escalation, potential
-same-gate timing overlaps, arrival/departure volume indicators, weather screening,
-and local SQLite risk/dependency records. Gate overlaps are never labeled
-confirmed using flight-board assignments alone; flight counts do not prove
-runway/taxiway congestion; local records are not presented as live provider data;
-and static runway records do not establish runway availability.
-
-Gemini uses the existing client and structured Pydantic output. To avoid sending
-live or mixed-source operational evidence to the model, it is invoked only when
-all recommendation evidence is fresh synthetic Cirium data. If unavailable,
-invalid, over the configured input bound, or not permitted for the evidence
-mode, the system retains deterministic recommendations and labels the degraded
-mode. Confidence is qualitative, not a calibrated probability.
-
-Decision analyses are stored in the existing `workflows` table. Each
-recommendation links to the existing `action_proposals` workflow and uses its
-pending/approved/rejected review status, Safety Validator, administrator review,
-and audit log. Approval records a reviewer, comment, timestamp, and version; it
-does not execute an airport operation. Repeated analysis of the same user's
-unchanged snapshot is idempotent.
-
-The Decision Management Queue groups equivalent findings for presentation
-without changing their reports, proposal IDs, approval records, or audit trail.
-Active cases and resolved/revalidation history are paginated separately; prior
-analysis runs remain in a collapsed history section. Proposal freshness is
-derived from the existing evidence timestamps and `AOCE_DECISION_STALE_MINUTES`
-policy. Stale pending proposals remain pending in storage but are shown as
-needing revalidation, not as approved, rejected, or resolved. This queue requires
-no schema migration.
-
-Authenticated API endpoints:
-
-- `POST /api/decisions/analyze`
-- `GET /api/decisions/queue`
-- `GET /api/decisions`
-- `GET /api/decisions/overview`
-- `GET /api/decisions/runs`
-- `GET /api/decisions/{analysis_id}`
-- `GET /api/decisions/{analysis_id}/audit`
-- Existing `GET /actions/proposals` and `PATCH /actions/proposals/{action_id}/review`
-
-Default screening thresholds are intentionally advisory, not certified operating
-limits: 30 minutes for reported delay, 4 flights per 30-minute arrival/departure
-window, a 45-minute gate-event window, 5 minutes for board evidence freshness,
-and 60 minutes for weather observation freshness. Weather screening defaults
-are wind gusts at least 50 km/h, visibility at most 1,000 m, or precipitation at
-least 5 mm. The local database risk-score threshold defaults to 50. Thresholds
-and processing bounds can be configured with the `AOCE_DECISION_*` environment
-variables defined by `backend/app/agents/decision_agent.py`.
-
-The Agent Monitoring page shows saved run summaries. It does not expose prompts
-or secrets. The system remains advisory and never issues clearances, changes
-airport resources, or executes real-world operations.
-
-### Persistent Cirium Board Snapshots
-
-The authenticated airport-board endpoint and Decision Agent share a validated
-SQLite snapshot stored in `cirium_airport_snapshots` in the existing application
-database. Successful snapshots require both arrival and departure provider
-responses and preserve directional flight rows, gate/terminal data, source
-metadata, provider retrieval time, and local cache time. The table is created
-additively at application startup. Version 1 snapshots are strictly revalidated
-and normalized when read; version 2 writes use canonical serialized rows.
-
-The existing `CIRIUM_REQUEST_BUDGET` and persistent `flight_status` quota ledger
-remain authoritative; the snapshot feature never resets or replenishes them.
-When the configured budget is exhausted, no provider request is made. A stored
-snapshot outside `CIRIUM_CACHE_TTL_SECONDS` is returned as `STALE_CACHED`, with
-its actual provider/cache timestamps and age; Decision Agent evidence from it is
-retrospective and cannot create current recommendations. If no successful
-snapshot exists, the board returns `UNAVAILABLE` with no flight rows. The
-frontend pauses automatic polling on terminal quota exhaustion; manual refresh
-uses `POST /api/airport-board/{airport}/refresh` and cannot bypass the ledger,
-cooldown, or in-flight request guard. Initial page loads read the persisted
-snapshot first; automatic refresh requests use the backend TTL and do not force
-a provider call. Snapshot-only Analysis, Resource, and Decision reads never
-initiate provider requests. Invalid snapshots are never used as evidence; an
-explicit forced live refresh may replace one only after quota, cooldown,
-provider-configuration, full response-validation, and atomic-storage checks
-succeed. Failed recovery leaves the stored record untouched, and storage
-failures remain fail-closed. Concurrent refresh requests for an airport share
-one attempt.
-Responses distinguish `LIVE`, `FRESH_CACHED`, `STALE_CACHED`, `PARTIAL`, and
-`UNAVAILABLE`; provider report counts are separate from SQLite monitored-flight
-counts.
-
-Airport timezones are resolved from the local airport registry coordinates by
-the pinned `timezonefinder` package and validated with `zoneinfo.ZoneInfo`.
-`tzdata` supplies IANA timezone data on Windows when the operating system
-database is missing. Cirium date/hour path segments are built from the
-airport-local clock converted to UTC; the existing endpoint path and
-`numHours=6` parameter are retained.
-Current-evidence recommendations use the configurable
-`AOCE_DECISION_STALE_MINUTES` freshness threshold.
-
-## 9. Frontend Integration
-
-The React frontend was extended to support the new Milestone 2 capabilities.
-
-New components include:
-
-- Action Proposals page.
-- Action Proposal API integration.
-- AI recommendation integration.
-- Updated AI Decisions interface.
-- Updated operational workflow components.
-
-The administrator can review action proposals through the frontend interface.
-
----
-
-# 🧩 System Architecture
-
-The application follows a modular architecture.
-
-```text
-             React Frontend
-                   |
-                   |
-             FastAPI Backend
-                   |
-       +-----------+-----------+
-       |           |           |
-       |           |           |
-   AI Agents   Rule Engine   API Services
-       |           |           |
-       |           |           |
-  Planning     Operational   Flight Management
-  Agent        Validation    Gate Management
-       |           |         Staff Management
-  Research        |
-  Agent       RULE-009
-       |       Decision
-       |       Support
-       |
-  External APIs
-       |
-  +----+----------------+
-  |                     |
-OpenSky              Open-Meteo
-Network                Weather
-  |                     |
-  +----------+----------+
-             |
-       AI Action Proposal
-             |
-       Safety Validator
-             |
-       Human Approval
-             |
-        Audit Logging
-             |
-           SQLite
-```
-
----
-
-# 🛠️ Technology Stack
-
-### Backend
-
-- Python
-- FastAPI
-- LangChain
-- LangGraph
-- Google Gemini
-- Pydantic
-- SQLite
-- SQLAlchemy
-- Python-JOSE
-- Pytest
-
-### Frontend
-
-- React
-- JavaScript
-- Vite
-- Tailwind CSS
-- Axios
-- React Router
-
-### External Integrations
-
-- OpenSky Network API
-- Open-Meteo Weather API
-- Google Gemini API
-
-### Development Tools
-
-- Visual Studio Code
-- Git
-- GitHub
-- PowerShell
-- Postman
-
----
-
-# 📁 Project Structure
+## Project Structure
 
 ```text
 Airport-Operations-Coordination-Engine/
-│
 ├── README.md
+├── AOCE_FINAL_TEST_REPORT.md
 ├── .gitignore
-│
 ├── backend/
 │   ├── app/
 │   │   ├── agents/
-│   │   │   ├── action_generator.py
-│   │   │   ├── action_prompts.py
-│   │   │   ├── action_schemas.py
-│   │   │   ├── safety_validator.py
-│   │   │   ├── planning_agent.py
-│   │   │   └── workflow.py
-│   │   │
 │   │   ├── api/
-│   │   │   ├── action_approval.py
-│   │   │   ├── research.py
-│   │   │   ├── flights.py
-│   │   │   ├── staff.py
-│   │   │   └── workflow.py
-│   │   │
 │   │   ├── core/
 │   │   ├── database/
 │   │   ├── research_agent/
-│   │   │   ├── providers/
-│   │   │   └── tools/
-│   │   │
 │   │   ├── rule_engine/
-│   │   │   ├── decision_support.py
-│   │   │   ├── engine.py
-│   │   │   ├── rules.py
-│   │   │   └── schemas.py
-│   │   │
 │   │   ├── schemas/
 │   │   ├── tools/
-│   │   ├── config.py
 │   │   └── main.py
-│   │
 │   ├── migrations/
-│   ├── screenshots/
-│   ├── requirements.txt
-│   └── README.md
-│
+│   ├── tests/
+│   └── requirements.txt
 └── frontend/
     ├── public/
     ├── src/
     │   ├── assets/
     │   ├── components/
-    │   ├── data/
     │   ├── pages/
-    │   │   └── ActionProposals.jsx
     │   ├── services/
-    │   │   └── actionProposalApi.js
     │   ├── App.jsx
-    │   ├── App.css
-    │   ├── api.js
     │   └── main.jsx
-    │
     ├── package.json
-    ├── package-lock.json
-    └── README.md
+    └── package-lock.json
 ```
 
----
+This is a simplified directory overview.
 
-# ⚙️ Installation and Setup
+## Installation and Setup
 
-## Prerequisites
+### Prerequisites
 
-- Python 3.11 or compatible project-supported version.
-- Node.js and npm.
-- Git.
-- Google Gemini API credentials.
-- OpenSky credentials for live flight research.
+- Python 3.11 or a compatible project-supported version
+- Node.js and npm
+- Git
+- Appropriate API credentials for enabled external integrations
 
-## 1. Clone the Repository
+### 1. Clone the repository
 
-```bash
-git clone https://github.com/ansh-ika12/Airport-Operations-Coordination-Engine.git
-```
-
-```bash
+```powershell
+git clone https://github.com/Saikrishna-2005/Airport-Operations-Coordination-Engine.git
 cd Airport-Operations-Coordination-Engine
 ```
 
-## 2. Backend Setup
-
-Navigate to the backend:
-
-```bash
-cd backend
-```
-
-Create a virtual environment:
-
-```bash
-python -m venv venv
-```
-
-Activate it on Windows:
+### 2. Start the backend (Windows PowerShell)
 
 ```powershell
-venv\Scripts\Activate.ps1
+cd backend
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
 ```
 
-Install dependencies:
+Create a local `backend/.env` using the configuration definitions in the backend. Supply the required JWT secret and credentials for enabled providers. Relevant settings include `DATA_MODE`, `LLM_PROVIDER`, `CIRIUM_ENABLED`, `CIRIUM_REQUEST_BUDGET`, `CIRIUM_CACHE_TTL_SECONDS` and `CIRIUM_COOLDOWN_SECONDS`. Use the actual credential variable names defined by the application. Configure and initialize the local database and authorized users according to the backend setup before using protected pages.
 
-```bash
-pip install -r requirements.txt
+```powershell
+python -m uvicorn app.main:app --reload
 ```
 
-Configure the required environment variables using the project's configuration settings.
+- Backend: http://127.0.0.1:8000
+- Swagger API documentation: http://127.0.0.1:8000/docs
+- Health endpoint: http://127.0.0.1:8000/health
 
-Do not commit API keys, credentials, JWT secrets, or `.env` files.
+### 3. Start the frontend
 
-Initialize the database using the project's database initialization process.
+Open a second terminal from the repository root:
 
-Start the backend:
-
-```bash
-uvicorn app.main:app --reload
-```
-
-Backend API documentation:
-
-```text
-http://127.0.0.1:8000/docs
-```
-
-## 3. Frontend Setup
-
-Open another terminal:
-
-```bash
+```powershell
 cd frontend
-```
-
-Install dependencies:
-
-```bash
-npm install
-```
-
-Start the frontend:
-
-```bash
+npm ci
 npm run dev
 ```
 
-Open the local Vite development URL displayed in the terminal.
+Open the URL printed by Vite (normally http://localhost:5173). Ensure the frontend API configuration points to the running backend.
 
-## 4. Train and Evaluate the Delay Model
+### 4. Optional ML configuration
 
-Run these commands from the repository root, in order:
+Provide compatible trained model artifacts and enable inference using the actual backend configuration if ML predictions are required. Generated model files and datasets may be excluded from Git. A fresh clone does not necessarily include these artifacts or operational database records.
+
+## API Overview
+
+| Method | Endpoint | Purpose |
+|---|---|---|
+| GET | `/health` | Backend health |
+| GET | `/api/airport-board/{airport}?snapshot_only=true` | Read cached airport board |
+| POST | `/api/airport-board/{airport}/refresh` | Request board refresh |
+| POST | `/api/decisions/analyze` | Analyze operational evidence |
+| GET | `/api/decisions/queue` | Decision management queue |
+| GET | `/api/decisions/runs` | Saved analysis runs |
+| GET | `/api/decisions/{analysis_id}/audit` | Decision audit history |
+| GET | `/actions/proposals` | Retrieve action proposals |
+| PATCH | `/actions/proposals/{action_id}/review` | Administrator review |
+
+See Swagger for the complete API contract and authentication requirements.
+
+## Testing and Validation
+
+Run backend tests from `backend/`:
 
 ```powershell
-python 01_download_data.py
-python 02_build_dataset.py
-python 04_check_dataset.py
-python 03_train.py
-python run_o3_o5.py
-python -m pytest tests -v
+python -m pytest -q
 ```
 
-Training generates `models\clf.joblib`, `models\reg.joblib`,
-`models\calibrator.joblib`, `models\meta.joblib`, and
-`data\test_predictions.parquet`. `run_o3_o5.py` evaluates the baseline and
-produces comparison and cutoff tables. Generated data and model files are
-excluded from Git.
+Run the frontend production build from `frontend/`:
+
+```powershell
+npm run build
+```
+
+Use `npm run` to inspect available frontend test and lint scripts.
+
+Reported regression results from the five-phase integration checkpoint:
+
+| Verification | Result |
+|---|---|
+| Backend tests | 366 passed; 40 subtests passed |
+| Frontend tests | 54 passed |
+| Focused frontend checks | 27 passed |
+| Playwright checks | 9 passed |
+| Lint | Passed with existing warnings |
+| Production build | Passed |
+
+A subsequent workflow presentation cleanup reported 25 focused tests passing and a successful production build. These are historical reported results, not a fresh verification of the final Git commit. Quantitative queue latency improvement was not established. Refer to `AOCE_FINAL_TEST_REPORT.md` for recorded verification scope and limitations.
+
+## Security and Operational Limitations
+
+- Never commit `.env`, API keys, JWT secrets, private databases or sensitive operational records.
+- AI outputs are advisory and require appropriate human review.
+- Application approval is not official ATC or airport clearance.
+- Unknown resource availability is not confirmed availability or a confirmed shortage.
+- Reported gate assignments do not establish authorized gate inventory.
+- Flight movement counts do not establish runway or taxiway congestion.
+- Static runway information does not establish operational runway availability.
+- Real-airport inventory, authoritative data and operational validation are required before production use.
+- Provider quota and database discrepancies identified during development require reconciliation before operational readiness can be claimed.
+
+## Future Enhancements
+
+- Authoritative airport inventory and runway-status integration.
+- Expanded ML validation and reproducible performance benchmarking.
+- Advanced resource scheduling and disruption recovery optimization.
+- Additional validated operational datasets and aviation-specific integrations.
+- Deployment hardening and comprehensive operational acceptance testing.
+
+## Repository
+
+[Airport Operations Coordination Engine](https://github.com/Saikrishna-2005/Airport-Operations-Coordination-Engine)
+
+Developed as a collaborative internship project integrating full-stack development, multi-agent AI, aviation data and rule-based operational decision support.
 
 ---
 
-# 🧪 Testing and Validation
-
-Testing has been performed across multiple application modules.
-
-### Milestone 1 Testing
-
-- Flight management tests.
-- Flight risk assessment tests.
-- Flight dependency tests.
-- Planning agent tests.
-- Weather integration tests.
-- Gate management tests.
-- Staff management tests.
-- Authentication and permission tests.
-- Workflow integration tests.
-
-### Milestone 2 Testing
-
-- Research Agent workflow tests.
-- Operational Rule Engine tests.
-- Gate conflict detection tests.
-- Staff availability validation tests.
-- Permission validation tests.
-- Runway availability tests.
-- RULE-009 decision-support tests.
-- AI Action Generator tests.
-- Safety Validator tests.
-- Audit logging tests.
-- Human approval workflow tests.
-
-The project regression suite was reported to pass after correcting the runway rule test parametrization.
-
----
-
-# 🔐 Safety and Operational Limitations
-
-This system is designed as an AI-assisted operational coordination and decision-support platform.
-
-Important limitations:
-
-1. AI recommendations are advisory.
-2. Human review is required for application-level action approval.
-3. Application-level approval does not represent official ATC or airport clearance.
-4. Approval does not automatically execute operational changes.
-5. OpenSky state vectors do not provide complete commercial flight scheduling or operational clearance information.
-6. Open-Meteo forecasts are not certified aviation METAR observations.
-7. Runway availability depends on the freshness and reliability of available status reports.
-8. Missing operational information must not be interpreted as confirmed availability.
-9. Deferred rules require additional authoritative operational data.
-
-The system does not replace certified aviation systems, air traffic controllers, airport authorities, or established operational procedures.
-
----
-
-# 🔮 Future Enhancements
-
-Potential future development areas include:
-
-- Integration with authoritative aviation data providers.
-- Advanced flight scheduling optimization.
-- Improved runway and aircraft separation validation.
-- More comprehensive airport resource coordination.
-- Enhanced real-time operational monitoring.
-- Advanced multi-agent collaboration.
-- Improved operational analytics and reporting.
-- Expanded action proposal capabilities.
-- Further testing with validated operational datasets.
-
----
-
-# 📈 Development Progress
-
-| Capability | Milestone 1 | Milestone 2 |
-|---|:---:|:---:|
-| AI Planning Agent | ✅ | Enhanced |
-| Flight Management | ✅ | Enhanced |
-| Flight Risk Assessment | ✅ | Enhanced |
-| Weather Monitoring | ✅ | Integrated into research |
-| Gate Management | ✅ | Validated |
-| Staff Management | ✅ | Availability validation |
-| Research Agent | — | ✅ |
-| OpenSky Integration | — | ✅ |
-| Open-Meteo Integration | — | ✅ |
-| Operational Rule Engine | Foundation | Extended |
-| Decision Support RULE-009 | — | ✅ |
-| AI Action Proposal Generator | — | ✅ |
-| Safety Validator | — | ✅ |
-| Human Approval Workflow | — | ✅ |
-| Audit Logging | Foundation | Extended |
-| React Action Proposals UI | — | ✅ |
-
----
-
-# 👨‍💻 Project Information
-
-**Project:** Airport Operations Coordination Engine  
-**Architecture:** AI Agent Coordination & Decision Engine  
-**Backend:** Python, FastAPI  
-**Frontend:** React, Vite  
-**Database:** SQLite  
-**AI Integration:** LangChain, LangGraph, Google Gemini  
-**External Data:** OpenSky Network, Open-Meteo  
-
-**Repository:**  
-https://github.com/ansh-ika12/Airport-Operations-Coordination-Engine
-
----
-
-*Built incrementally through Milestone 1 – Agent Foundation and Milestone 2 – Tool Integration & Action Execution.*
+*AOCE is an decision-support application and it is a part of internship, not a certified aviation control system.*

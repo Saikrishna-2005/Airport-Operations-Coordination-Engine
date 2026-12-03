@@ -296,6 +296,8 @@ class AirportBoardSnapshotTests(unittest.TestCase):
                 CIRIUM_CACHE_TTL_SECONDS=300,
                 CIRIUM_REQUEST_BUDGET=50,
                 CIRIUM_INITIAL_USED=0,
+                CIRIUM_VERIFIED_SUBSCRIPTION_ID=None,
+                CIRIUM_VERIFIED_INITIAL_USED=None,
             ),
         )
         self.settings_patch.start()
@@ -313,6 +315,8 @@ class AirportBoardSnapshotTests(unittest.TestCase):
         self.quota_patch = patch.object(airport_board, "ApiQuota", return_value=self.quota)
         self.quota_patch.start()
         self.addCleanup(self.quota_patch.stop)
+        self.scoped_quota_factory = airport_board.ApiQuota.for_verified_subscription
+        self.scoped_quota_factory.return_value = self.quota
         provider_patch = patch.object(airport_board, "get_airport_board", return_value=_snapshot_payload())
         self.provider = provider_patch.start()
         self.addCleanup(provider_patch.stop)
@@ -460,6 +464,32 @@ class AirportBoardSnapshotTests(unittest.TestCase):
         result = airport_board.board("DEL")
 
         self.assertEqual(result["snapshot_status"], "UNAVAILABLE")
+        self.provider.assert_not_called()
+
+    def test_verified_subscription_inspects_its_selected_ledger(self):
+        airport_board.settings.CIRIUM_VERIFIED_SUBSCRIPTION_ID = "verified-subscription"
+        airport_board.settings.CIRIUM_VERIFIED_INITIAL_USED = 49
+        self.quota.initialized = False
+
+        status, error = airport_board._quota_state()
+
+        self.assertEqual(status, "available")
+        self.assertIsNone(error)
+        self.scoped_quota_factory.assert_called_once_with(
+            "verified-subscription", verified_initial_used=49,
+        )
+
+    def test_verified_subscription_without_initial_usage_fails_closed(self):
+        airport_board.settings.CIRIUM_VERIFIED_SUBSCRIPTION_ID = "verified-subscription"
+        airport_board.settings.CIRIUM_VERIFIED_INITIAL_USED = None
+        self.scoped_quota_factory.side_effect = ValueError(
+            "Verified initial Cirium usage required",
+        )
+
+        status, error = airport_board._quota_state()
+
+        self.assertEqual(status, "unknown")
+        self.assertEqual(error["code"], "CIRIUM_QUOTA_UNAVAILABLE")
         self.provider.assert_not_called()
 
     def test_saved_snapshot_is_isolated_by_airport(self):

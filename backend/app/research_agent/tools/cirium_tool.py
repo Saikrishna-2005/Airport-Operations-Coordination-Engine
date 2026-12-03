@@ -296,7 +296,16 @@ def _get_live_flights(airport_code, flight_identifiers, timeout_seconds, *, airp
     if settings.CIRIUM_REQUEST_BUDGET == 0:
         return _error_response(flight_identifiers, "CIRIUM_BUDGET_EXHAUSTED", "Local Cirium request budget is zero.")
     try:
-        quota = ApiQuota()
+        verified_subscription_id = getattr(settings, "CIRIUM_VERIFIED_SUBSCRIPTION_ID", None)
+        if verified_subscription_id is None:
+            quota = ApiQuota()
+            initial_used = settings.CIRIUM_INITIAL_USED
+        else:
+            initial_used = getattr(settings, "CIRIUM_VERIFIED_INITIAL_USED", None)
+            quota = ApiQuota.for_verified_subscription(
+                verified_subscription_id,
+                verified_initial_used=initial_used,
+            )
     except (sqlite3.Error, OSError, ValueError):
         return _error_response(flight_identifiers, "CIRIUM_QUOTA_UNAVAILABLE", "Local quota database unavailable; request blocked.")
     with httpx.Client(timeout=min(timeout_seconds, settings.CIRIUM_TIMEOUT_SECONDS), follow_redirects=False) as client:
@@ -306,7 +315,7 @@ def _get_live_flights(airport_code, flight_identifiers, timeout_seconds, *, airp
             try:
                 decision = quota.reserve("cirium", "flight_status", f"{direction}_airport",
                     limit=settings.CIRIUM_REQUEST_BUDGET, mode="live",
-                    initial_used=settings.CIRIUM_INITIAL_USED, protected=True)
+                    initial_used=initial_used, protected=True)
             except (sqlite3.Error, OSError, ValueError):
                 errors.append(ErrorInfo(tool="cirium_tool", code="CIRIUM_QUOTA_UNAVAILABLE",
                     message="Local quota reservation failed; request blocked.", retryable=False))

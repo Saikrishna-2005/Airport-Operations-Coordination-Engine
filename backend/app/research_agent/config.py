@@ -34,6 +34,8 @@ class Settings(BaseSettings):
     CIRIUM_CACHE_TTL_SECONDS: int = Field(default=300, ge=0)
     CIRIUM_REQUEST_BUDGET: int = Field(default=0, ge=0)
     CIRIUM_INITIAL_USED: int = Field(default=0, ge=0)
+    CIRIUM_VERIFIED_SUBSCRIPTION_ID: str | None = None
+    CIRIUM_VERIFIED_INITIAL_USED: int | None = Field(default=None, ge=0)
     CIRIUM_COOLDOWN_SECONDS: int = Field(default=300, ge=1)
     FLIGHT_INTEGRATION_ENABLED: bool = False
     FLIGHT_TRACKING_PROVIDER: str = 'none'

@@ -84,7 +84,16 @@ def _quota_state():
     if budget <= 0:
         return "exhausted", None
     try:
-        quota = ApiQuota()
+        verified_subscription_id = getattr(settings, "CIRIUM_VERIFIED_SUBSCRIPTION_ID", None)
+        if verified_subscription_id is None:
+            quota = ApiQuota()
+            initial_used = settings.CIRIUM_INITIAL_USED
+        else:
+            initial_used = getattr(settings, "CIRIUM_VERIFIED_INITIAL_USED", None)
+            quota = ApiQuota.for_verified_subscription(
+                verified_subscription_id,
+                verified_initial_used=initial_used,
+            )
         usage = quota.usage("cirium", "flight_status")
         initialized = quota.is_initialized("cirium", "flight_status")
         pending = getattr(quota, "pending", lambda *_args: None)(
@@ -98,7 +107,7 @@ def _quota_state():
         }
     used = usage.get("used", 0)
     if not initialized:
-        used = max(used, settings.CIRIUM_INITIAL_USED)
+        used = max(used, initial_used)
     if used >= budget:
         return "exhausted", None
     if pending:

@@ -2,6 +2,7 @@
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
+import hashlib
 import sqlite3
 import time
 import math
@@ -18,9 +19,13 @@ class QuotaDecision:
     request_id: str | None = None
 
 class ApiQuota:
-    def __init__(self, db_path=DB_PATH):
+    def __init__(self, db_path=DB_PATH, *, verified_subscription_id=None):
         self.path = Path(db_path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._cirium_provider = (
+            self._scoped_provider(verified_subscription_id)
+            if verified_subscription_id is not None else 'cirium'
+        )
         with closing(self._connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
             db.execute('CREATE TABLE IF NOT EXISTS quota (provider TEXT, category TEXT, used INTEGER NOT NULL DEFAULT 0, cooldown_until REAL NOT NULL DEFAULT 0, PRIMARY KEY(provider, category))')
@@ -36,8 +41,56 @@ class ApiQuota:
             elif not {'credits', 'legacy_attempts'}.issubset(columns):
                 raise sqlite3.DatabaseError('Incomplete endpoint accounting schema')
 
+    @classmethod
+    def for_verified_subscription(cls, verified_subscription_id, *, verified_initial_used):
+        if type(verified_initial_used) is not int or verified_initial_used < 0:
+            raise ValueError('Verified initial Cirium usage required')
+        provider = cls._scoped_provider(verified_subscription_id)
+        digest = provider.partition(':')[2]
+        db_path = DB_PATH.with_name(f'api_quota_{digest}.db')
+        return cls(db_path, verified_subscription_id=verified_subscription_id)
+
     def _connect(self):
         return sqlite3.connect(self.path, timeout=10)
+
+    @staticmethod
+    def _scoped_provider(verified_subscription_id):
+        if not isinstance(verified_subscription_id, str) or not verified_subscription_id.strip():
+            raise ValueError('Verified Cirium subscription ID required')
+        value = verified_subscription_id.strip()
+        return f"cirium:{hashlib.sha256(value.encode('utf-8')).hexdigest()}"
+
+    def attribute_legacy_cirium(self, verified_subscription_id):
+        """Move legacy rows only after verifying they all belong to this subscription."""
+        provider = self._scoped_provider(verified_subscription_id)
+        with closing(self._connect()) as db, db:
+            db.execute('BEGIN IMMEDIATE')
+            for table in ('quota', 'endpoint_usage', 'pending_request'):
+                db.execute(
+                    f'UPDATE {table} SET provider=? WHERE provider=?',
+                    (provider, 'cirium'),
+                )
+
+    @staticmethod
+    def _has_unattributed_legacy(db, category):
+        return any(
+            db.execute(
+                f'SELECT 1 FROM {table} WHERE provider=? AND category=? LIMIT 1',
+                ('cirium', category),
+            ).fetchone()
+            for table in ('quota', 'endpoint_usage', 'pending_request')
+        )
+
+    @staticmethod
+    def _has_scoped_cirium_records(db, category):
+        return any(
+            db.execute(
+                f"SELECT 1 FROM {table} WHERE provider LIKE 'cirium:%' "
+                'AND category=? LIMIT 1',
+                (category,),
+            ).fetchone()
+            for table in ('quota', 'endpoint_usage', 'pending_request')
+        )
 
     @staticmethod
     def _key(value):
@@ -45,13 +98,18 @@ class ApiQuota:
             raise ValueError('Nonempty quota key required')
         return value.strip().lower()
 
+    def _provider_key(self, provider):
+        provider = self._key(provider)
+        return self._cirium_provider if provider == 'cirium' else provider
+
     def reserve(self, provider, category, endpoint, *, limit, mode, initial_used=0, cost=1, protected=False):
         """Reserve atomically. Every live HTTP attempt requires its own reservation.
 
         initial_used seeds a new category only; no automatic reset or refund.
         Database errors propagate: callers must block the external request.
         """
-        provider, category, endpoint = map(self._key, (provider, category, endpoint))
+        provider = self._provider_key(provider)
+        category, endpoint = map(self._key, (category, endpoint))
         if type(limit) is not int or limit < 0 or type(initial_used) is not int or initial_used < 0:
             raise ValueError('Invalid budget')
         if type(cost) is not int or cost <= 0:
@@ -64,6 +122,24 @@ class ApiQuota:
         try:
             with db:
                 db.execute('BEGIN IMMEDIATE')
+                if provider.startswith('cirium:') and self._has_unattributed_legacy(db, category):
+                    row = db.execute(
+                        'SELECT used FROM quota WHERE provider=? AND category=?',
+                        (provider, category),
+                    ).fetchone()
+                    used = row[0] if row else 0
+                    return QuotaDecision(
+                        False, 'unattributed_legacy', used, max(0, limit-used),
+                    )
+                if provider == 'cirium' and self._has_scoped_cirium_records(db, category):
+                    row = db.execute(
+                        'SELECT used FROM quota WHERE provider=? AND category=?',
+                        (provider, category),
+                    ).fetchone()
+                    used = row[0] if row else 0
+                    return QuotaDecision(
+                        False, 'unverified_account', used, max(0, limit-used),
+                    )
                 db.execute('INSERT OR IGNORE INTO quota(provider,category,used) VALUES(?,?,?)', (provider,category,initial_used))
                 used, until = db.execute('SELECT used,cooldown_until FROM quota WHERE provider=? AND category=?',(provider,category)).fetchone()
                 if db.execute("SELECT 1 FROM pending_request WHERE provider=? AND category=?", (provider, category)).fetchone():
@@ -83,7 +159,8 @@ class ApiQuota:
 
     def finalize(self, provider, category, request_id, *, cooldown_seconds=None):
         """Atomically persist outcome and clear only the matching pending marker."""
-        provider, category = map(self._key, (provider, category))
+        provider = self._provider_key(provider)
+        category = self._key(category)
         if not isinstance(request_id, str) or not request_id:
             raise ValueError("Missing request ID")
         if cooldown_seconds is not None and (
@@ -103,14 +180,15 @@ class ApiQuota:
 
     def pending(self, provider, category):
         """Inspect unresolved request ID; never automatically clears it."""
-        provider, category = map(self._key, (provider, category))
+        provider = self._provider_key(provider)
+        category = self._key(category)
         with closing(self._connect()) as db:
             row = db.execute("SELECT request_id FROM pending_request WHERE provider=? AND category=?", (provider, category)).fetchone()
             return row[0] if row else None
 
     def cooldown(self, provider, category, *, seconds=300):
         """Apply category-wide cooldown; never shorten an existing cooldown."""
-        provider,category=map(self._key,(provider,category))
+        provider, category = self._provider_key(provider), self._key(category)
         if isinstance(seconds,bool) or not isinstance(seconds,(int,float)) or not math.isfinite(seconds) or seconds <= 0:
             raise ValueError('Invalid cooldown')
         db=self._connect()
@@ -121,7 +199,7 @@ class ApiQuota:
             db.close()
 
     def usage(self, provider, category):
-        provider,category=map(self._key,(provider,category))
+        provider, category = self._provider_key(provider), self._key(category)
         db=self._connect()
         try:
             row=db.execute('SELECT used,cooldown_until FROM quota WHERE provider=? AND category=?',(provider,category)).fetchone()
@@ -131,7 +209,8 @@ class ApiQuota:
             db.close()
 
     def is_initialized(self, provider, category):
-        provider, category = map(self._key, (provider, category))
+        provider = self._provider_key(provider)
+        category = self._key(category)
         db = self._connect()
         try:
             return db.execute(
@@ -143,7 +222,8 @@ class ApiQuota:
 
     def endpoint_accounting(self, provider, category):
         """Known credits since migration; earlier attempt costs remain unknown."""
-        provider, category = map(self._key, (provider, category))
+        provider = self._provider_key(provider)
+        category = self._key(category)
         with closing(self._connect()) as db:
             rows = db.execute(
                 'SELECT endpoint, attempts, credits, legacy_attempts FROM endpoint_usage WHERE provider=? AND category=?',

@@ -13,6 +13,9 @@ DATABASE_DIR = BASE_DIR / "data"
 DATABASE_PATH = DATABASE_DIR / "airport_operations.db"
 
 _configured_database_path = os.getenv("AOCE_DB_PATH")
+_persistent_database_required = bool(
+    _configured_database_path and os.getenv("AOCE_QUOTA_DIR")
+)
 if _configured_database_path:
     _configured_path = Path(_configured_database_path).expanduser()
     if not _configured_path.is_absolute():
@@ -23,6 +26,11 @@ if _configured_database_path:
 
 def get_db_connection():
     try:
+        if _persistent_database_required and not DATABASE_PATH.is_file():
+            raise FileNotFoundError(
+                f"Required operational database is missing: {DATABASE_PATH}"
+            )
+
         # Create the data directory if it does not exist
         DATABASE_DIR.mkdir(
             parents=True,

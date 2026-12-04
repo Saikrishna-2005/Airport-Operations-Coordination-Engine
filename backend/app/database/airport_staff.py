@@ -1,14 +1,12 @@
 import sqlite3
-from pathlib import Path
+from app.database.connection import DATABASE_PATH
 
 
 # ============================================================
 # DATABASE CONFIGURATION
 # ============================================================
 
-BASE_DIR = Path(__file__).resolve().parents[2]
-
-DB_PATH = BASE_DIR / "data" / "airport_operations.db"
+DB_PATH = DATABASE_PATH
 
 
 # ============================================================

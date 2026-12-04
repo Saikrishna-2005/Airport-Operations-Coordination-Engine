@@ -1,6 +1,7 @@
 """Persistent local weighted API budgets; not provider billing balances."""
 from contextlib import closing
 from dataclasses import dataclass
+import os
 from pathlib import Path
 import hashlib
 import sqlite3
@@ -9,6 +10,51 @@ import math
 from uuid import uuid4
 
 DB_PATH = Path(__file__).resolve().parents[2] / 'data' / 'api_quota.db'
+
+
+def _configured_quota_dir():
+    value = os.getenv('AOCE_QUOTA_DIR')
+    return Path(value).expanduser() if value else None
+
+
+def _default_db_path():
+    quota_dir = _configured_quota_dir()
+    return quota_dir / DB_PATH.name if quota_dir else DB_PATH
+
+
+def _require_existing_ledger(path):
+    if not path.is_file():
+        raise FileNotFoundError(
+            f'Required quota database is missing from AOCE_QUOTA_DIR: {path}'
+        )
+    if path.stat().st_size == 0:
+        raise sqlite3.DatabaseError(f'Required quota database is empty: {path}')
+
+    required_columns = {
+        'quota': {'provider', 'category', 'used', 'cooldown_until'},
+        'endpoint_usage': {'provider', 'category', 'endpoint', 'attempts'},
+        'pending_request': {'provider', 'category', 'request_id'},
+    }
+    try:
+        with closing(sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True)) as db:
+            table_columns = {
+                table: {row[1] for row in db.execute(f'PRAGMA table_info({table})')}
+                for table in required_columns
+            }
+    except sqlite3.Error as exc:
+        raise sqlite3.DatabaseError(
+            f'Required quota database could not be validated: {path}'
+        ) from exc
+
+    for table, columns in required_columns.items():
+        missing = columns - table_columns[table]
+        if missing:
+            missing_columns = ', '.join(sorted(missing))
+            raise sqlite3.DatabaseError(
+                f'Required quota database has an incomplete {table} table '
+                f'(missing: {missing_columns}): {path}'
+            )
+
 
 @dataclass(frozen=True)
 class QuotaDecision:
@@ -19,9 +65,14 @@ class QuotaDecision:
     request_id: str | None = None
 
 class ApiQuota:
-    def __init__(self, db_path=DB_PATH, *, verified_subscription_id=None):
+    def __init__(self, db_path=None, *, verified_subscription_id=None):
+        quota_dir = _configured_quota_dir()
+        db_path = _default_db_path() if db_path is None else db_path
         self.path = Path(db_path)
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        if quota_dir and self.path.parent.resolve() == quota_dir.resolve():
+            _require_existing_ledger(self.path)
+        else:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
         self._cirium_provider = (
             self._scoped_provider(verified_subscription_id)
             if verified_subscription_id is not None else 'cirium'
@@ -47,7 +98,7 @@ class ApiQuota:
             raise ValueError('Verified initial Cirium usage required')
         provider = cls._scoped_provider(verified_subscription_id)
         digest = provider.partition(':')[2]
-        db_path = DB_PATH.with_name(f'api_quota_{digest}.db')
+        db_path = _default_db_path().with_name(f'api_quota_{digest}.db')
         return cls(db_path, verified_subscription_id=verified_subscription_id)
 
     def _connect(self):

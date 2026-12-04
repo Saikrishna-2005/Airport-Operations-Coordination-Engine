@@ -53,6 +53,17 @@ def execute_research(
     configured_mode = DataMode(research_settings.DATA_MODE)
     if request.data_mode is not None and request.data_mode != configured_mode:
         raise HTTPException(status_code=403, detail="Data mode override is not permitted.")
+    if (
+        configured_mode == DataMode.live
+        and request.affected_flights
+        and research_settings.FLIGHT_INTEGRATION_ENABLED
+        and str(research_settings.FLIGHT_OPERATIONAL_PROVIDER).strip().lower() == "cirium"
+        and current_user.get("role") != "admin"
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail="Only administrators may initiate live Cirium flight lookups.",
+        )
     try:
         research_request = ResearchRequest(
             request_id=str(uuid4()),

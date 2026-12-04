@@ -40,6 +40,20 @@ _live_refreshes = {}
 router = APIRouter(prefix="/api/airport-board", dependencies=[Depends(get_current_user)])
 
 
+def _require_admin_for_live_refresh(
+    current_user: dict = Depends(get_current_user),
+) -> dict:
+    if (
+        str(settings.DATA_MODE).lower() == "live"
+        and current_user.get("role") != "admin"
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail="Only administrators may initiate a live Cirium refresh.",
+        )
+    return current_user
+
+
 class SnapshotFlightRiskRequest(BaseModel):
     direction: Literal["arrival", "departure"]
     source_id: str = Field(min_length=1, max_length=200)
@@ -796,7 +810,10 @@ def assess_snapshot_flight(airport: str, request: SnapshotFlightRiskRequest):
     }
 
 
-@router.post("/{airport}/refresh")
+@router.post(
+    "/{airport}/refresh",
+    dependencies=[Depends(_require_admin_for_live_refresh)],
+)
 def refresh_board(airport: str, force: bool = Query(default=True)):
     """Refresh provider data subject to the existing TTL, quota, and cooldown gates."""
     a = resolve(airport)
@@ -804,7 +821,6 @@ def refresh_board(airport: str, force: bool = Query(default=True)):
         return board(airport)
     return _coalesced_live_board(a, force_refresh=force)
 
-@router.get("/{airport}")
 def board(airport: str, snapshot_only: bool = False):
     a=resolve(airport)
     code = a.code
@@ -854,6 +870,12 @@ def board(airport: str, snapshot_only: bool = False):
             "quota_status": "not_applicable",
             "snapshot_fingerprint": _snapshot_fingerprint(code, result),
         }
+
+
+@router.get("/{airport}")
+def get_board(airport: str, snapshot_only: bool = False):
+    return board(airport, snapshot_only=True)
+
 
 @router.get("/{airport}/runways")
 def runways(airport:str):

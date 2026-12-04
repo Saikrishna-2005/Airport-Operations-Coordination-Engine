@@ -87,6 +87,22 @@ router = APIRouter(
 )
 
 
+def _require_admin_for_live_cirium(
+    current_user: dict = Depends(get_current_user),
+) -> dict:
+    if (
+        str(research_settings.DATA_MODE).lower() == "live"
+        and research_settings.FLIGHT_INTEGRATION_ENABLED
+        and str(research_settings.FLIGHT_OPERATIONAL_PROVIDER).strip().lower() == "cirium"
+        and current_user.get("role") != "admin"
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail="Only administrators may initiate live Cirium flight lookups.",
+        )
+    return current_user
+
+
 # ============================================================
 # ROLE-BASED ACCESS CONTROL
 # ============================================================
@@ -163,7 +179,11 @@ class FlightIntelligenceResponse(FlightToolOutput):
     data_mode: DataMode
 
 
-@router.post("/intelligence", response_model=FlightIntelligenceResponse)
+@router.post(
+    "/intelligence",
+    response_model=FlightIntelligenceResponse,
+    dependencies=[Depends(_require_admin_for_live_cirium)],
+)
 def flight_intelligence(request: FlightIntelligenceRequest):
     """Read-only lookup using the server-configured provider mode."""
     identifiers = list(dict.fromkeys(

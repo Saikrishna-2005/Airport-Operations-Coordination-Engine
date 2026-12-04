@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -49,6 +50,33 @@ def _evidence(source: str, source_type: str, *, fresh: bool | None = None, synth
         fresh=fresh,
         synthetic=synthetic,
     )
+
+
+def _flight_identity_key(flight: AnalysisFlightInstance) -> str:
+    normalized_number = "".join(
+        character
+        for character in str(flight.flight_number or "").upper()
+        if character.isalnum()
+    )
+    return "|".join((
+        flight.airport_code.strip().upper(),
+        normalized_number,
+        str(flight.direction or "").lower(),
+        str(flight.operating_date or ""),
+        str(flight.flight_instance_id or ""),
+        str(flight.origin or "").upper(),
+        str(flight.destination or "").upper(),
+    ))
+
+
+def _flight_instance_context(flight: AnalysisFlightInstance) -> dict[str, Any]:
+    return {
+        "flight_number": flight.flight_number,
+        "flight_instance_id": flight.flight_instance_id,
+        "direction": flight.direction,
+        "operating_date": flight.operating_date,
+        "identity_key": _flight_identity_key(flight),
+    }
 
 
 def _analysis_context(analysis_result: dict[str, Any] | None) -> AnalysisResourceContext | None:
@@ -115,6 +143,7 @@ def run_resource_agent(
     airport: str,
     analysis_result: dict[str, Any] | None = None,
     research_result: dict[str, Any] | None = None,
+    selected_identity_keys: list[str] | set[str] | None = None,
     operational_context: dict[str, Any] | None = None,
     runway_code: str | None = None,
     permission_request_id: str | None = None,
@@ -138,6 +167,16 @@ def run_resource_agent(
         else None
     )
     flights = _flight_instances(context, airport, mode_value)
+    selected_keys = (
+        None
+        if selected_identity_keys is None
+        else {str(value) for value in selected_identity_keys if value}
+    )
+    selected_flights = (
+        flights
+        if selected_keys is None
+        else [flight for flight in flights if _flight_identity_key(flight) in selected_keys]
+    )
 
     gate_records = get_gate_records(airport)
     gate_records_by_id = defaultdict(list)
@@ -153,11 +192,16 @@ def run_resource_agent(
         for flight in flights
     }
     gate_assessments: list[GateAssessment] = []
+    gate_identity_keys: dict[int, str] = {}
     conflicts: list[ResourceConflict] = []
+    conflict_identity_keys: dict[str, str] = {}
     recommendations: list[ResourceRecommendation] = []
+    recommendation_identity_keys: dict[str, str] = {}
+    recommendation_target_identity_keys: dict[str, set[str]] = {}
     unknown_resource_conditions: list[dict[str, Any]] = []
 
     for flight in flights:
+        identity_key = _flight_identity_key(flight)
         assigned = (
             str(flight.gate).strip().upper()
             if flight.gate and str(flight.gate).strip()
@@ -199,19 +243,28 @@ def run_resource_agent(
         start_minute = timestamp.hour * 60 + timestamp.minute if timestamp else 0
         end_minute = min(1440, start_minute + 60)
         conflicting = []
+        recorded_conflicts = []
         if assigned and timestamp:
-            conflicting = [
+            recorded_conflicts = [
                 str(row["flight_number"])
                 for row in gate_records_by_id.get(assigned, ())
                 if str(row.get("flight_number") or "").upper() != (flight.flight_number or "").upper()
                 and start_minute < int(row["end_minute"])
                 and int(row["start_minute"]) < end_minute
             ]
+            conflicting.extend(recorded_conflicts)
+        contextual_flights = [
+            {
+                "flight_number": flight_number,
+                "flight_scope": "contextual_evidence",
+            }
+            for flight_number in recorded_conflicts
+        ]
 
         status = "CONFLICT" if conflicting else "UNKNOWN"
         alternatives = [] if not gate_inventory else [gate for gate in gate_inventory if gate != assigned]
         flight_id = flight.flight_instance_id or flight.flight_number or "unknown-flight"
-        gate_assessments.append(GateAssessment(
+        gate_assessment = GateAssessment(
             flight_instance_id=flight.flight_instance_id,
             flight_number=flight.flight_number,
             airline_code=flight.airline_code,
@@ -228,15 +281,40 @@ def run_resource_agent(
             conflicting_flights=sorted(set(conflicting)),
             alternative_candidates=alternatives,
             evidence=[
-                _evidence("recorded_gate_assignments", "database", fresh=timestamp is not None, provenance={"airport": airport}),
+                _evidence(
+                    "normalized_flight_snapshot",
+                    "reported_gate_assignment",
+                    fresh=timestamp is not None,
+                    synthetic=str(mode_value or "").lower() == "synthetic",
+                    provenance={
+                        "flight": _flight_instance_context(flight),
+                        "source_provenance": flight.source_provenance,
+                    },
+                ),
+                *(
+                    [
+                        _evidence(
+                            "gate_assignments",
+                            "database",
+                            provenance={
+                                "recorded_conflicts": recorded_conflicts,
+                                "contextual_flights": contextual_flights,
+                            },
+                        ),
+                    ]
+                    if recorded_conflicts
+                    else []
+                ),
             ],
             missing_information=missing,
             assumptions=["A 60-minute potential occupancy window is a configurable advisory assumption, not an established turnaround interval."],
-        ))
+        )
+        gate_assessments.append(gate_assessment)
+        gate_identity_keys[id(gate_assessment)] = identity_key
 
         if conflicting:
             conflict_id = "gate-" + hashlib.sha256(f"{airport}|{flight_id}|{assigned}|{','.join(sorted(set(conflicting)))}".encode()).hexdigest()[:16]
-            conflicts.append(ResourceConflict(
+            conflict = ResourceConflict(
                 conflict_id=conflict_id,
                 airport_code=airport,
                 resource_type="gate",
@@ -245,10 +323,20 @@ def run_resource_agent(
                 status="CONFIRMED",
                 severity="high",
                 description=f"Recorded gate assignment overlap detected at gate {assigned}.",
-                evidence=[_evidence("gate_assignments", "database", provenance={"flight_instance_id": flight_id})],
+                evidence=[_evidence(
+                    "gate_assignments",
+                    "database",
+                    provenance={
+                        "flight_instance_id": flight_id,
+                        "recorded_conflicts": recorded_conflicts,
+                        "contextual_flights": contextual_flights,
+                    },
+                )],
                 missing_information=["Actual occupancy status if it differs from the recorded assignment."],
-            ))
-            recommendations.append(ResourceRecommendation(
+            )
+            conflicts.append(conflict)
+            conflict_identity_keys[conflict.conflict_id] = identity_key
+            recommendation = ResourceRecommendation(
                 recommendation_id="review-" + conflict_id,
                 airport_code=airport,
                 affected_flights=[value for value in (flight.flight_number,) if value],
@@ -258,11 +346,20 @@ def run_resource_agent(
                 severity="high",
                 recommended_advisory_action="Review the recorded gate conflict and verify the current gate status with authorized airport personnel.",
                 alternatives=alternatives,
-                evidence=[_evidence("gate_assignments", "database", provenance={"recorded_conflicts": conflicting})],
+                evidence=[_evidence(
+                    "gate_assignments",
+                    "database",
+                    provenance={
+                        "recorded_conflicts": recorded_conflicts,
+                        "contextual_flights": contextual_flights,
+                    },
+                )],
                 missing_information=missing,
                 constraints=["Airport scope", "No automatic reassignment", "Known authorized inventory only"],
                 requires_human_review=True,
-            ))
+            )
+            recommendations.append(recommendation)
+            recommendation_identity_keys[recommendation.recommendation_id] = identity_key
 
     runway_assessments: list[RunwayAssessment] = []
     runway_records = get_airport_runways(airport)
@@ -510,7 +607,11 @@ def run_resource_agent(
                     airport_code=airport,
                     resource_type="staff",
                     resource_id=staff_id,
-                    affected_flights=[f.flight_number for f in flights if f.flight_number],
+                    affected_flights=(
+                        [f.flight_number for f in flights if f.flight_number]
+                        if selected_keys is None
+                        else []
+                    ),
                     status="CONFIRMED",
                     severity="high",
                     description=f"Overlapping staff allocations are recorded for {staff_id}.",
@@ -564,6 +665,7 @@ def run_resource_agent(
         ))
 
     permission_assessments: list[PermissionAssessment] = []
+    permission_identity_keys: dict[int, str] = {}
     permission_flights = [f for f in flights if f.flight_number]
     permission_records = get_latest_permission_records([
         flight.flight_number for flight in permission_flights
@@ -580,7 +682,7 @@ def run_resource_agent(
         status = str(record["status"]).lower() if record else "missing"
         if status not in {"pending", "approved", "rejected", "missing"}:
             status = "unavailable"
-        permission_assessments.append(PermissionAssessment(
+        permission_assessment = PermissionAssessment(
             resource_type="flight_operation",
             flight_number=flight.flight_number,
             operation=record.get("requested_action") if record else None,
@@ -590,7 +692,9 @@ def run_resource_agent(
             requires_human_review=status != "approved",
             evidence=[_evidence("permission_requests", "database", fresh=True, provenance={"flight": flight.flight_number})] if record else [],
             missing_information=[] if record else ["No applicable permission request was found."],
-        ))
+        )
+        permission_assessments.append(permission_assessment)
+        permission_identity_keys[id(permission_assessment)] = _flight_identity_key(flight)
 
     snapshot_freshness = {
         "snapshot_status": context.snapshot_status,
@@ -605,17 +709,35 @@ def run_resource_agent(
         source_freshness=snapshot_freshness,
     )
 
+    target_gate_assessments = (
+        gate_assessments
+        if selected_keys is None
+        else [
+            gate for gate in gate_assessments
+            if gate_identity_keys.get(id(gate)) in selected_keys
+        ]
+    )
     unassigned_gate_assessments = [
-        gate for gate in gate_assessments if not gate.assigned_gate
+        gate for gate in target_gate_assessments if not gate.assigned_gate
     ]
     if unassigned_gate_assessments:
-        affected_flights = [
+        affected_flights = list(dict.fromkeys(
             gate.flight_number or gate.flight_instance_id or "Unidentified flight"
             for gate in unassigned_gate_assessments
-        ]
-        recommendations.append(ResourceRecommendation(
+        ))
+        affected_identity_keys = sorted({
+            gate_identity_keys[id(gate)]
+            for gate in unassigned_gate_assessments
+            if id(gate) in gate_identity_keys
+        })
+        recommendation_identity = (
+            affected_flights
+            if selected_keys is None
+            else affected_identity_keys
+        )
+        recommendation = ResourceRecommendation(
             recommendation_id="gate-assignment-review-" + hashlib.sha256(
-                f"{airport}|{','.join(affected_flights)}".encode()
+                f"{airport}|{','.join(recommendation_identity or affected_flights)}".encode()
             ).hexdigest()[:16],
             airport_code=airport,
             affected_flights=affected_flights,
@@ -636,15 +758,31 @@ def run_resource_agent(
                 synthetic=str(mode_value or "").lower() == "synthetic",
                 provenance={
                     "airport_code": airport,
-                    "assessed_flight_reports": len(gate_assessments),
-                    "reported_gate_assignments": len(gate_assessments) - len(unassigned_gate_assessments),
+                    "assessed_flight_reports": len(target_gate_assessments),
+                    "reported_gate_assignments": sum(
+                        1 for gate in target_gate_assessments if gate.assigned_gate
+                    ),
                     "unreported_gate_assignments": len(unassigned_gate_assessments),
+                    "affected_flight_instances": [
+                        _flight_instance_context(flight)
+                        for flight in selected_flights
+                        if _flight_identity_key(flight) in {
+                            gate_identity_keys.get(id(gate))
+                            for gate in unassigned_gate_assessments
+                        }
+                    ],
                 },
             )],
             missing_information=["A valid local-side gate assignment is absent from the flight report."],
             constraints=["No gate assignment is inferred.", "Human review required."],
             requires_human_review=True,
-        ))
+        )
+        recommendations.append(recommendation)
+        recommendation_target_identity_keys[recommendation.recommendation_id] = {
+            gate_identity_keys[id(gate)]
+            for gate in unassigned_gate_assessments
+            if id(gate) in gate_identity_keys
+        }
 
     positive_forecasts = [
         forecast for forecast in forecasts
@@ -822,10 +960,14 @@ def run_resource_agent(
         ))
 
     optimization_results = []
-    for gate_assessment in gate_assessments:
+    unknown_optimization_indexes = {}
+    flights_by_identity = {
+        _flight_identity_key(flight): flight for flight in flights
+    }
+    for gate_assessment in target_gate_assessments:
         timestamp = flight_times.get(gate_assessment.flight_instance_id)
         start = timestamp.hour * 60 + timestamp.minute if timestamp else 0
-        optimization_results.append(optimize_gate_candidates(
+        optimization = optimize_gate_candidates(
             airport,
             gate_assessment.flight_number or "",
             gate_assessment.assigned_gate,
@@ -833,13 +975,44 @@ def run_resource_agent(
             gate_records,
             start_minute=start,
             end_minute=min(1440, start + 60),
-        ))
+        )
+        identity_key = gate_identity_keys.get(id(gate_assessment))
+        if selected_keys is not None and optimization.optimization_status == "UNKNOWN":
+            identity = flights_by_identity.get(identity_key)
+            instance_context = (
+                _flight_instance_context(identity) if identity is not None else {}
+            )
+            signature = json.dumps(
+                optimization.model_dump(mode="json"),
+                sort_keys=True,
+                separators=(",", ":"),
+            )
+            existing_index = unknown_optimization_indexes.get(signature)
+            if existing_index is None:
+                optimization = optimization.model_copy(update={
+                    "affected_flight_instances": [instance_context]
+                    if instance_context else [],
+                })
+                unknown_optimization_indexes[signature] = len(optimization_results)
+                optimization_results.append(optimization)
+            elif instance_context:
+                existing = optimization_results[existing_index]
+                optimization_results[existing_index] = existing.model_copy(update={
+                    "affected_flight_instances": [
+                        *existing.affected_flight_instances,
+                        instance_context,
+                    ],
+                })
+        else:
+            optimization_results.append(optimization)
 
     missing = []
     if context is None:
         missing.append("Analysis Agent resource_context is missing or unavailable.")
     if not flights:
         missing.append("No normalized flight instances were available to the Resource Agent.")
+    if selected_keys is not None and not selected_flights:
+        missing.append("No validated selected flight instances were available to the Resource Agent.")
     if not gate_inventory:
         missing.append("No gate inventory is established.")
     if not runway_records:
@@ -855,11 +1028,19 @@ def run_resource_agent(
     if context:
         data_sources.append(context.data_source)
 
-    affected_flight_numbers = {
+    affected_flight_numbers = (
+        {
+            str(flight.flight_number).strip().upper()
+            for flight in selected_flights
+            if flight.flight_number
+        }
+        if selected_keys is not None
+        else {
         str(match.get("flight_number") or "").strip().upper()
         for match in (research_result or {}).get("affected_flight_matches", [])
         if isinstance(match, dict) and match.get("flight_number")
-    } if isinstance(research_result, dict) else set()
+        } if isinstance(research_result, dict) else set()
+    )
 
     def status_counts(items, status_for):
         return dict(sorted(Counter(status_for(item) for item in items).items()))
@@ -868,12 +1049,25 @@ def run_resource_agent(
         return gate.status.lower()
 
     def scoped_counts(flight_number=None):
+        gate_source = (
+            target_gate_assessments
+            if selected_keys is not None and flight_number is not None
+            else gate_assessments
+        )
+        permission_source = (
+            [
+                item for item in permission_assessments
+                if permission_identity_keys.get(id(item)) in selected_keys
+            ]
+            if selected_keys is not None and flight_number is not None
+            else permission_assessments
+        )
         gate_rows = [
-            item for item in gate_assessments
+            item for item in gate_source
             if flight_number is None or item.flight_number == flight_number
         ]
         permission_rows = [
-            item for item in permission_assessments
+            item for item in permission_source
             if flight_number is None or item.flight_number == flight_number
         ]
         return {
@@ -898,8 +1092,94 @@ def run_resource_agent(
 
     related_conflicts = [
         item for item in conflicts
-        if affected_flight_numbers.intersection(item.affected_flights)
+        if (
+            conflict_identity_keys.get(item.conflict_id) in selected_keys
+            if selected_keys is not None
+            else affected_flight_numbers.intersection(item.affected_flights)
+        )
     ]
+    output_gate_assessments = target_gate_assessments
+    output_permission_assessments = (
+        permission_assessments
+        if selected_keys is None
+        else [
+            item for item in permission_assessments
+            if permission_identity_keys.get(id(item)) in selected_keys
+        ]
+    )
+    output_conflicts = conflicts
+    output_recommendations = recommendations
+    if selected_keys is not None:
+        output_conflicts = []
+        for conflict in conflicts:
+            identity_key = conflict_identity_keys.get(conflict.conflict_id)
+            if identity_key in selected_keys:
+                output_conflicts.append(conflict)
+            elif identity_key is None and conflict.resource_type != "gate":
+                output_conflicts.append(conflict.model_copy(update={"affected_flights": []}))
+
+        output_recommendations = []
+        selected_numbers_by_key = {
+            _flight_identity_key(flight): flight.flight_number
+            for flight in selected_flights
+            if flight.flight_number
+        }
+        for recommendation in recommendations:
+            identity_key = recommendation_identity_keys.get(
+                recommendation.recommendation_id
+            )
+            if identity_key is not None:
+                if identity_key in selected_keys:
+                    output_recommendations.append(recommendation)
+                continue
+
+            target_keys = recommendation_target_identity_keys.get(
+                recommendation.recommendation_id
+            )
+            if target_keys is not None:
+                included_keys = target_keys.intersection(selected_keys)
+                if included_keys:
+                    numbers = [
+                        selected_numbers_by_key[key]
+                        for key in sorted(included_keys)
+                        if key in selected_numbers_by_key
+                    ]
+                    output_recommendations.append(recommendation.model_copy(update={
+                        "affected_flights": numbers,
+                        "issue_description": (
+                            "Gate assignments were not reported for "
+                            f"{len(included_keys)} selected flight instance(s)."
+                        ),
+                        "evidence": [
+                            evidence.model_copy(update={
+                                "provenance": {
+                                    **evidence.provenance,
+                                    "assessed_flight_reports": len(target_gate_assessments),
+                                    "reported_gate_assignments": sum(
+                                        1
+                                        for gate in target_gate_assessments
+                                        if gate.assigned_gate
+                                    ),
+                                    "unreported_gate_assignments": len(
+                                        unassigned_gate_assessments
+                                    ),
+                                    "affected_flight_instances": [
+                                        _flight_instance_context(flights_by_identity[key])
+                                        for key in sorted(included_keys)
+                                        if key in flights_by_identity
+                                    ],
+                                }
+                            })
+                            for evidence in recommendation.evidence
+                        ],
+                        "missing_information": list(dict.fromkeys(
+                            recommendation.missing_information
+                        )),
+                    }))
+                continue
+
+            if not recommendation.affected_flights:
+                output_recommendations.append(recommendation)
 
     return ResourceAgentResult(
         workflow_or_analysis_id=workflow_id,
@@ -911,20 +1191,20 @@ def run_resource_agent(
         data_freshness=snapshot_freshness,
         snapshot_fingerprint=context.snapshot_fingerprint if context else None,
         flight_coverage={
-            "available": len(flights),
+            "available": len(selected_flights),
             "records_received": int(
                 airport_summary.get(
                     "total_flight_instances_received",
                     len(context.flight_instances) if context else 0,
                 )
             ),
-            "assessed": len(flights),
+            "assessed": len(selected_flights),
             "excluded": max(
                 0,
                 int(airport_summary.get(
                     "total_flight_instances_received",
                     len(context.flight_instances) if context else 0,
-                )) - len(flights) - int(airport_summary.get("not_processed", 0)),
+                )) - len(selected_flights) - int(airport_summary.get("not_processed", 0)),
             ),
             "duplicates_removed": int(
                 airport_summary.get("duplicates_removed", 0)
@@ -935,9 +1215,9 @@ def run_resource_agent(
             "unprocessed": int(
                 airport_summary.get("not_processed", 0)
             ),
-            "flight_instances_assessed": len(flights),
+            "flight_instances_assessed": len(selected_flights),
             "flight_numbers_assessed": len({
-                flight.flight_number for flight in flights if flight.flight_number
+                flight.flight_number for flight in selected_flights if flight.flight_number
             }),
             "bounded": not bool(airport_summary)
             or bool(airport_summary.get("not_processed", 0)),
@@ -946,18 +1226,18 @@ def run_resource_agent(
             "gate_records": len(gate_records),
             "gate_inventory_ids": len(gate_inventory),
             "gate_assignments_reported": sum(
-                1 for gate in gate_assessments if gate.assigned_gate
+                1 for gate in output_gate_assessments if gate.assigned_gate
             ),
             "gate_assignments_missing": sum(
-                1 for gate in gate_assessments if not gate.assigned_gate
+                1 for gate in output_gate_assessments if not gate.assigned_gate
             ),
             "gate_assignment_coverage_percentage": (
                 round(
-                    100 * sum(1 for gate in gate_assessments if gate.assigned_gate)
-                    / len(gate_assessments),
+                    100 * sum(1 for gate in output_gate_assessments if gate.assigned_gate)
+                    / len(output_gate_assessments),
                     1,
                 )
-                if gate_assessments else None
+                if output_gate_assessments else None
             ),
             "runway_records": len(runway_records),
             "runway_identifiers": len(runway_assessments),
@@ -981,24 +1261,24 @@ def run_resource_agent(
             "related_conflicts": len(related_conflicts),
             "airport_wide_conflicts": len(conflicts),
         },
-        gate_assessments=gate_assessments,
+        gate_assessments=output_gate_assessments,
         runway_assessments=runway_assessments,
         staff_assessments=staff_assessments,
-        permission_assessments=permission_assessments,
+        permission_assessments=output_permission_assessments,
         demand_forecasts=forecasts,
-        conflicts=conflicts,
+        conflicts=output_conflicts,
         shortages=shortages,
         confirmed_conflicts=sum(
-            1 for conflict in conflicts if conflict.status == "CONFIRMED"
+            1 for conflict in output_conflicts if conflict.status == "CONFIRMED"
         ),
         potential_conflicts=sum(
-            1 for conflict in conflicts if conflict.status == "POTENTIAL"
+            1 for conflict in output_conflicts if conflict.status == "POTENTIAL"
         ),
         confirmed_shortages=len(shortages),
         unknown_resource_conditions=unknown_resource_conditions,
         missing_evidence_count=len(set(missing)),
         optimization_results=optimization_results,
-        advisory_recommendations=recommendations,
+        advisory_recommendations=output_recommendations,
         missing_information=sorted(set(missing)),
         assumptions=[
             "Gate occupancy assumptions are not actual reservations.",

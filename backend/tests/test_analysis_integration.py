@@ -18,10 +18,14 @@ from app.api import analysis as analysis_api
 from app.analysis_agent import predictor as source_predictor
 from app.core.dependencies import get_current_user
 from app.agents.workflow import (
+    _selected_airport_findings,
+    _selected_rule_results,
+    _snapshot_legacy_rule_results,
     analysis_agent_node,
     decision_agent_node,
     planning_node,
     research_agent_node,
+    resource_agent_node,
 )
 from app.delay_model.explain import top_factors_with_method
 from app.delay_model.predictor import ModelUnavailableError, predict_flight
@@ -153,6 +157,54 @@ class AnalysisIntegrationTests(unittest.TestCase):
         self.assertEqual(context["flight_instances"][0]["snapshot_fingerprint"], "a" * 64)
         self.assertEqual(context["flight_instances"][0]["operating_date"], "2027-03-14")
 
+    def test_selected_snapshot_risk_count_uses_identity_scope_but_keeps_full_context(self):
+        rows = []
+        for index in range(161):
+            selected = index == 0
+            reported_risk = selected or 1 <= index < 74
+            rows.append(self.snapshot_row(
+                "6E6481" if selected else f"AI{index:03d}",
+                "departure",
+                "DEL",
+                "BOM",
+                status="delayed" if reported_risk else "scheduled",
+                delay=15 if reported_risk else None,
+                flight_id="selected-instance" if selected else f"instance-{index}",
+            ))
+        snapshot = self.airport_snapshot(rows)
+        matches, gaps = resolve_snapshot_flight_selections(
+            "DEL",
+            snapshot,
+            ["6E6481"],
+            [{
+                "flight_number": "6E6481",
+                "direction": "departure",
+                "operating_date": "2027-03-14",
+                "flight_instance_id": "selected-instance",
+            }],
+        )
+        self.assertEqual(gaps, [])
+
+        result = run_analysis(
+            ["6E6481"],
+            input_data_mode="live",
+            research_result={"airport_snapshot": snapshot},
+            airport="DEL",
+            include_snapshot_predictions=False,
+            selected_identity_keys={matches[0]["identity_key"]},
+        )
+
+        summary = result["airport_summary"]
+        context = result["resource_context"]
+        self.assertEqual(summary["total_flight_instances_received"], 161)
+        self.assertEqual(summary["flights_assessed"], 1)
+        self.assertEqual(summary["operational_risk_findings"], 1)
+        self.assertEqual(len(context["flight_instances"]), 161)
+        self.assertEqual(
+            sum(bool(item["operational_risk"]["findings"]) for item in context["flight_instances"]),
+            74,
+        )
+
     def test_snapshot_identity_rejects_ambiguous_flight_number_matches(self):
         snapshot = self.airport_snapshot([
             self.snapshot_row(
@@ -172,6 +224,338 @@ class AnalysisIntegrationTests(unittest.TestCase):
         self.assertEqual(matches, [])
         self.assertEqual(gaps[0]["status"], "ambiguous")
         self.assertEqual(len(gaps[0]["candidates"]), 2)
+
+    def test_snapshot_selectors_can_target_multiple_instances_of_one_flight_number(self):
+        snapshot = self.airport_snapshot([
+            self.snapshot_row(
+                "6E200", "arrival", "BOM", "DEL",
+                flight_id="arrival-instance",
+            ),
+            self.snapshot_row(
+                "6E200", "departure", "DEL", "BOM",
+                flight_id="departure-instance",
+            ),
+        ])
+
+        matches, gaps = resolve_snapshot_flight_selections(
+            "DEL",
+            snapshot,
+            ["6E200"],
+            [
+                {
+                    "flight_number": "6E200",
+                    "direction": "arrival",
+                    "operating_date": "2027-03-14",
+                    "flight_instance_id": "arrival-instance",
+                },
+                {
+                    "flight_number": "6E200",
+                    "direction": "departure",
+                    "operating_date": "2027-03-14",
+                    "flight_instance_id": "departure-instance",
+                },
+            ],
+        )
+
+        self.assertEqual(gaps, [])
+        self.assertEqual(
+            {item["flight_instance_id"] for item in matches},
+            {"arrival-instance", "departure-instance"},
+        )
+        with (
+            patch(
+                "app.agents.workflow.resolve_runway_availability",
+                return_value={"available": None, "verified": False, "source": "test"},
+            ),
+            patch(
+                "app.agents.workflow.evaluate_operational_rules",
+                return_value=SimpleNamespace(model_dump=lambda: {"results": []}),
+            ),
+        ):
+            rule_results = _snapshot_legacy_rule_results({
+                "airport": "DEL",
+                "affected_flights": ["6E200"],
+                "selected_flight_scope": True,
+                "decision_snapshot": snapshot,
+                "snapshot_flight_matches": matches,
+            })
+            unscoped_rule_results = _snapshot_legacy_rule_results({
+                "airport": "DEL",
+                "affected_flights": ["6E200"],
+                "decision_snapshot": snapshot,
+                "snapshot_flight_matches": matches,
+            })
+
+        self.assertEqual(
+            [
+                item["flight_identity"]["flight_instance_id"]
+                for item in rule_results
+            ],
+            ["arrival-instance", "departure-instance"],
+        )
+        self.assertEqual(
+            [
+                item["flight_identity"]["flight_instance_id"]
+                for item in unscoped_rule_results
+            ],
+            ["arrival-instance"],
+        )
+
+    def test_unresolved_selected_identity_keeps_missing_evidence_reporting(self):
+        snapshot = self.airport_snapshot([
+            self.snapshot_row(
+                "AI500", "departure", "DEL", "BOM",
+                flight_id="unrelated-instance",
+            ),
+        ])
+        matches, gaps = resolve_snapshot_flight_selections(
+            "DEL", snapshot, ["6E200"]
+        )
+        self.assertEqual(matches, [])
+        self.assertEqual(len(gaps), 1)
+
+        with (
+            patch(
+                "app.agents.workflow.resolve_runway_availability",
+                return_value={"available": None, "verified": False, "source": "test"},
+            ),
+            patch(
+                "app.agents.workflow.evaluate_operational_rules",
+                return_value=SimpleNamespace(model_dump=lambda: {"results": []}),
+            ),
+        ):
+            rule_results = _snapshot_legacy_rule_results({
+                "airport": "DEL",
+                "affected_flights": ["6E200"],
+                "selected_flight_scope": True,
+                "decision_snapshot": snapshot,
+                "snapshot_flight_matches": matches,
+            })
+
+        selected_results = _selected_rule_results({
+            "selected_flight_scope": True,
+            "affected_flights": ["6E200"],
+            "snapshot_flight_matches": matches,
+            "rule_results": rule_results,
+        })
+        research = research_agent_node({
+            "airport": "DEL",
+            "affected_flights": ["6E200"],
+            "selected_flight_scope": True,
+            "decision_snapshot": snapshot,
+            "snapshot_flight_matches": matches,
+            "snapshot_flight_gaps": gaps,
+        })["research_result"]
+
+        self.assertEqual(len(rule_results), 1)
+        self.assertEqual(
+            rule_results[0]["flight_identity"]["status"],
+            "insufficient_evidence",
+        )
+        self.assertEqual(selected_results, rule_results)
+        self.assertEqual(research["affected_flight_gaps"], gaps)
+        self.assertIn(gaps[0]["message"], research["missing_information"])
+
+    def test_selected_decision_findings_exclude_same_number_context_instances(self):
+        snapshot = self.airport_snapshot([
+            self.snapshot_row(
+                "6E200", "departure", "DEL", "BOM",
+                flight_id="selected-instance",
+            ),
+            self.snapshot_row(
+                "6E200", "arrival", "BOM", "DEL",
+                flight_id="unselected-instance",
+            ),
+            self.snapshot_row(
+                "AI500", "arrival", "BOM", "DEL",
+                flight_id="context-instance",
+            ),
+        ])
+        matches, gaps = resolve_snapshot_flight_selections(
+            "DEL",
+            snapshot,
+            ["6E200"],
+            [{
+                "flight_number": "6E200",
+                "direction": "departure",
+                "operating_date": "2027-03-14",
+                "flight_instance_id": "selected-instance",
+            }],
+        )
+        self.assertEqual(gaps, [])
+        scoped = _selected_airport_findings({
+            "airport": "DEL",
+            "selected_flight_scope": True,
+            "decision_snapshot": snapshot,
+            "snapshot_flight_matches": matches,
+        }, [
+            {
+                "finding_id": "unselected-instance-finding",
+                "related_flights": ["6E200"],
+                "evidence": [{
+                    "facts": {
+                        "flight": "6E200",
+                        "provider_flight_id": "unselected-instance",
+                        "direction": "arrival",
+                        "scheduled_time": "2027-03-14T09:30:00Z",
+                    },
+                }],
+            },
+            {
+                "finding_id": "unresolved-instance-finding",
+                "related_flights": ["6E200"],
+                "evidence": [{
+                    "facts": {
+                        "flight": "6E200",
+                        "provider_flight_id": "unavailable-instance",
+                        "direction": "departure",
+                        "scheduled_time": "2027-03-14T07:30:00Z",
+                    },
+                }],
+            },
+            {
+                "finding_id": "selected-cross-flight-finding",
+                "related_flights": ["6E200", "AI500"],
+                "evidence": [
+                    {
+                        "facts": {
+                            "flight": "6E200",
+                            "provider_flight_id": "selected-instance",
+                            "direction": "departure",
+                            "scheduled_time": "2027-03-14T07:30:00Z",
+                        },
+                    },
+                    {
+                        "facts": {
+                            "flight": "AI500",
+                            "provider_flight_id": "context-instance",
+                            "direction": "arrival",
+                            "scheduled_time": "2027-03-14T09:30:00Z",
+                        },
+                    },
+                ],
+            },
+        ])
+
+        self.assertEqual(
+            [item["finding_id"] for item in scoped],
+            ["selected-cross-flight-finding"],
+        )
+        self.assertEqual(scoped[0]["related_flights"], ["6E200"])
+        self.assertEqual(
+            [
+                item["facts"]["flight_scope"]
+                for item in scoped[0]["evidence"]
+            ],
+            ["selected_target", "contextual_evidence"],
+        )
+
+    def test_selected_decision_conflict_keeps_context_as_evidence_not_target(self):
+        snapshot = self.airport_snapshot([
+            self.snapshot_row(
+                "6E200", "departure", "DEL", "BOM",
+                flight_id="selected-instance",
+            ),
+        ])
+        matches, gaps = resolve_snapshot_flight_selections(
+            "DEL",
+            snapshot,
+            ["6E200"],
+            [{
+                "flight_number": "6E200",
+                "direction": "departure",
+                "operating_date": "2027-03-14",
+                "flight_instance_id": "selected-instance",
+            }],
+        )
+        self.assertEqual(gaps, [])
+        captured_findings = []
+
+        def capture_findings(findings, **_kwargs):
+            captured_findings.extend(findings)
+            return [], "not_invoked", None
+
+        with patch(
+            "app.agents.workflow.generate_decision_recommendations",
+            side_effect=capture_findings,
+        ):
+            result = decision_agent_node({
+                "workflow_id": "wf-selected-resource-conflict",
+                "airport": "DEL",
+                "affected_flights": ["6E200"],
+                "selected_flight_scope": True,
+                "decision_snapshot": snapshot,
+                "snapshot_flight_matches": matches,
+                "rule_results": [],
+                "resource_result": {
+                    "conflicts": [{
+                        "status": "CONFIRMED",
+                        "resource_type": "gate",
+                        "resource_id": "A1",
+                        "affected_flights": ["6E200"],
+                        "evidence": [{
+                            "provenance": {
+                                "contextual_flights": [{
+                                    "flight_number": "AI500",
+                                    "flight_instance_id": "context-instance",
+                                }],
+                            },
+                        }],
+                    }],
+                },
+                "research_result": {
+                    "status": "success",
+                    "data_mode": "live",
+                    "sources": [],
+                    "airport_snapshot": {"stale": True},
+                    "affected_flight_matches": [{"flight_number": "6E200"}],
+                    "affected_flight_gaps": [],
+                },
+                "analysis_result": {"status": "disabled"},
+                "planning_result": {"status": "fallback_planning_used_pending_review"},
+            })
+
+        resource_finding = next(
+            item for item in captured_findings
+            if item.get("rule_id") == "RESOURCE-CONFLICT"
+        )
+        self.assertEqual(resource_finding["related_flights"], ["6E200"])
+        self.assertEqual(
+            resource_finding["evidence"][0]["facts"]["contextual_flights"],
+            [{
+                "flight_number": "AI500",
+                "flight_instance_id": "context-instance",
+            }],
+        )
+        self.assertEqual(
+            result["decision_context"]["finding_counts"]["related_cross_flight"],
+            1,
+        )
+
+    def test_resource_workflow_node_only_enables_explicit_selected_scope(self):
+        resource_result = SimpleNamespace(model_dump=lambda: {})
+        with (
+            patch("app.agents.workflow.run_resource_agent", return_value=resource_result) as run,
+            patch("app.agents.workflow.evaluate_resource_requests", return_value=[]),
+        ):
+            resource_agent_node({
+                "workflow_id": "wf-scoped",
+                "airport": "HYD",
+                "selected_flight_scope": True,
+                "snapshot_flight_matches": [{"identity_key": "validated-flight-key"}],
+                "resource_requests": [],
+            })
+            self.assertEqual(
+                run.call_args.kwargs["selected_identity_keys"],
+                ["validated-flight-key"],
+            )
+
+            resource_agent_node({
+                "workflow_id": "wf-airport-wide",
+                "airport": "HYD",
+                "resource_requests": [],
+            })
+            self.assertIsNone(run.call_args.kwargs["selected_identity_keys"])
 
     def test_cached_research_is_complete_only_with_fresh_unique_flight_evidence(self):
         from app.agents.workflow import research_agent_node

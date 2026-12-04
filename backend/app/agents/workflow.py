@@ -40,6 +40,7 @@ from app.config import settings as app_settings
 from app.agents.analysis_agent import (
     resolve_snapshot_flight_selections,
     run_analysis,
+    snapshot_identity_key,
 )
 from app.agents.analysis_tools import model_available
 from app.agents.resource_agent import run_resource_agent
@@ -60,6 +61,7 @@ class AirportWorkflowState(TypedDict):
     planning_objective: NotRequired[str]
     affected_flights: list[str]
     flight_identity_warnings: NotRequired[list[str]]
+    selected_flight_scope: NotRequired[bool]
 
     planning_result: NotRequired[dict]
     research_result: NotRequired[dict]
@@ -99,6 +101,207 @@ class AirportWorkflowState(TypedDict):
     status: NotRequired[str]
 
 
+def _normalized_flight_number(value: object) -> str:
+    return "".join(
+        character
+        for character in str(value or "").upper()
+        if character.isalnum()
+    )
+
+
+def _snapshot_row_operating_date(row: dict) -> str | None:
+    operational = row.get("operational_data")
+    if not isinstance(operational, dict):
+        return None
+    direction = row.get("direction")
+    if direction not in {"arrival", "departure"}:
+        return None
+    for prefix in ("scheduled", "estimated", "actual"):
+        value = operational.get(f"{prefix}_{direction}")
+        if not isinstance(value, str) or not value.strip():
+            continue
+        try:
+            return datetime.fromisoformat(value.replace("Z", "+00:00")).date().isoformat()
+        except ValueError:
+            continue
+    return None
+
+
+def _selected_airport_findings(
+    state: AirportWorkflowState,
+    findings: list[dict],
+) -> list[dict]:
+    if state.get("selected_flight_scope") is not True:
+        return findings
+
+    snapshot = state.get("decision_snapshot") or {}
+    snapshot_rows = snapshot.get("rows")
+    rows = [
+        row for row in snapshot_rows
+        if isinstance(row, dict)
+    ] if isinstance(snapshot_rows, list) else []
+    selected_matches = [
+        item for item in (state.get("snapshot_flight_matches") or [])
+        if isinstance(item, dict) and item.get("identity_key")
+    ]
+    selected_keys = {item["identity_key"] for item in selected_matches}
+    selected_numbers = {
+        _normalized_flight_number(item.get("flight_number"))
+        for item in selected_matches
+    }
+
+    scoped_findings = []
+    for finding in findings:
+        if not isinstance(finding, dict):
+            continue
+        related = finding.get("related_flights")
+        if not isinstance(related, list):
+            continue
+        related_keys = {
+            _normalized_flight_number(value)
+            for value in related
+            if _normalized_flight_number(value)
+        }
+        if not related_keys.intersection(selected_numbers):
+            continue
+
+        selected_targets = set()
+        identity_mismatch_numbers = set()
+        scoped_evidence = []
+        for evidence in finding.get("evidence", []):
+            if not isinstance(evidence, dict):
+                scoped_evidence.append(evidence)
+                continue
+            facts = evidence.get("facts")
+            facts = facts if isinstance(facts, dict) else {}
+            number = _normalized_flight_number(
+                facts.get("flight") or facts.get("flight_number")
+            )
+            if not number or number not in related_keys:
+                scoped_evidence.append(evidence)
+                continue
+
+            provider_id = facts.get("provider_flight_id") or facts.get("flight_instance_id")
+            direction = str(facts.get("direction") or "").lower()
+            fact_dates = set()
+            for time_value in (
+                facts.get("scheduled_time"),
+                facts.get("estimated_time"),
+                facts.get("reported_event_time"),
+            ):
+                if not isinstance(time_value, str) or not time_value.strip():
+                    continue
+                try:
+                    fact_dates.add(
+                        datetime.fromisoformat(
+                            time_value.replace("Z", "+00:00")
+                        ).date().isoformat()
+                    )
+                except ValueError:
+                    continue
+
+            candidates = []
+            number_rows = []
+            for row in rows:
+                operational = row.get("operational_data")
+                operational = operational if isinstance(operational, dict) else {}
+                if _normalized_flight_number(
+                    operational.get("flight_number")
+                ) != number:
+                    continue
+                number_rows.append(row)
+                if provider_id and str(row.get("flight_id") or "") != str(provider_id):
+                    continue
+                if direction and str(row.get("direction") or "").lower() != direction:
+                    continue
+                operating_date = _snapshot_row_operating_date(row)
+                if fact_dates and operating_date not in fact_dates:
+                    continue
+                candidates.append(snapshot_identity_key(state["airport"], row))
+
+            identity_key = candidates[0] if len(candidates) == 1 else None
+            if identity_key is None and (provider_id or direction or fact_dates):
+                identity_mismatch_numbers.add(number)
+            if identity_key is None and not provider_id and not direction and not fact_dates:
+                if len(number_rows) == 1:
+                    identity_key = snapshot_identity_key(state["airport"], number_rows[0])
+
+            if identity_key in selected_keys:
+                selected_targets.add(number)
+                scoped_evidence.append({
+                    **evidence,
+                    "facts": {**facts, "flight_scope": "selected_target"},
+                })
+            elif identity_key is not None:
+                scoped_evidence.append({
+                    **evidence,
+                    "facts": {**facts, "flight_scope": "contextual_evidence"},
+                })
+            else:
+                scoped_evidence.append(evidence)
+
+        if not selected_targets:
+            for match in selected_matches:
+                number = _normalized_flight_number(match.get("flight_number"))
+                number_rows = [
+                    row for row in rows
+                    if _normalized_flight_number(
+                        (row.get("operational_data") or {}).get("flight_number")
+                        if isinstance(row.get("operational_data"), dict)
+                        else None
+                    ) == number
+                ]
+                if (
+                    number in related_keys
+                    and number not in identity_mismatch_numbers
+                    and len(number_rows) == 1
+                    and snapshot_identity_key(state["airport"], number_rows[0])
+                    == match["identity_key"]
+                ):
+                    selected_targets.add(number)
+
+        if selected_targets:
+            scoped_findings.append({
+                **finding,
+                "related_flights": [
+                    value for value in related
+                    if _normalized_flight_number(value) in selected_targets
+                ],
+                "evidence": scoped_evidence,
+            })
+    return scoped_findings
+
+
+def _selected_rule_results(state: AirportWorkflowState) -> list[dict]:
+    rule_results = state.get("rule_results", [])
+    if state.get("selected_flight_scope") is not True:
+        return rule_results
+    selected_keys = {
+        item.get("identity_key")
+        for item in (state.get("snapshot_flight_matches") or [])
+        if isinstance(item, dict) and item.get("identity_key")
+    }
+    selected_numbers = {
+        _normalized_flight_number(number)
+        for number in state.get("affected_flights", [])
+    }
+    return [
+        item for item in rule_results
+        if isinstance(item, dict)
+        and isinstance(item.get("flight_identity"), dict)
+        and (
+            item["flight_identity"].get("identity_key") in selected_keys
+            or (
+                item["flight_identity"].get("status")
+                == "insufficient_evidence"
+                and _normalized_flight_number(
+                    item["flight_identity"].get("flight_number")
+                ) in selected_numbers
+            )
+        )
+    ]
+
+
 # =========================================================
 # PLANNING AGENT
 # =========================================================
@@ -115,10 +318,15 @@ def planning_node(state: AirportWorkflowState) -> dict:
         for flight in state.get("affected_flights", [])
     }
     relevant_findings = []
-    for finding in state.get(
+    findings = state.get(
         "airport_wide_decision_findings",
         state.get("decision_findings", []),
-    ):
+    )
+    findings = _selected_airport_findings(
+        state,
+        [item for item in findings if isinstance(item, dict)],
+    )
+    for finding in findings:
         if not isinstance(finding, dict):
             continue
         related = finding.get("related_flights")
@@ -136,7 +344,7 @@ def planning_node(state: AirportWorkflowState) -> dict:
             relevant_findings.append(finding)
 
     operational_information = {
-        "rule_results": state.get("rule_results", []),
+        "rule_results": _selected_rule_results(state),
         "decision_findings": relevant_findings,
         "research_result": state.get("research_result"),
         "analysis_result": state.get("analysis_result"),
@@ -536,11 +744,13 @@ def live_delay_evidence(state, flight_number):
 def _snapshot_legacy_rule_results(state: AirportWorkflowState) -> list[dict]:
     snapshot = state.get("decision_snapshot") or {}
     matches = state.get("snapshot_flight_matches") or []
-    matches_by_number = {
-        str(item.get("flight_number") or "").strip().upper(): item
-        for item in matches
-        if isinstance(item, dict)
-    }
+    matches_by_number = {}
+    for item in matches:
+        if not isinstance(item, dict):
+            continue
+        number = str(item.get("flight_number") or "").strip().upper()
+        if number:
+            matches_by_number.setdefault(number, []).append(item)
     source_map = {
         str(item.get("source_id")): item
         for item in snapshot.get("sources", [])
@@ -556,9 +766,30 @@ def _snapshot_legacy_rule_results(state: AirportWorkflowState) -> list[dict]:
         else None
     )
     result = []
-    for requested in state.get("affected_flights", []):
-        flight_number = str(requested).strip().upper()
-        match = matches_by_number.get(flight_number)
+    if state.get("selected_flight_scope") is True:
+        requested_instances = []
+        seen_numbers = set()
+        for requested in state.get("affected_flights", []):
+            number = str(requested).strip().upper()
+            if not number or number in seen_numbers:
+                continue
+            seen_numbers.add(number)
+            matching_instances = matches_by_number.get(number, [])
+            if matching_instances:
+                requested_instances.extend(
+                    (number, item) for item in matching_instances
+                )
+            else:
+                requested_instances.append((number, None))
+    else:
+        requested_instances = []
+        for requested in state.get("affected_flights", []):
+            flight_number = str(requested).strip().upper()
+            matching_instances = matches_by_number.get(flight_number, [])
+            match = matching_instances.pop(0) if matching_instances else None
+            requested_instances.append((flight_number, match))
+
+    for flight_number, match in requested_instances:
         row = match.get("row") if isinstance(match, dict) else None
         operational = row.get("operational_data") if isinstance(row, dict) else {}
         operational = operational if isinstance(operational, dict) else {}
@@ -612,6 +843,7 @@ def _snapshot_legacy_rule_results(state: AirportWorkflowState) -> list[dict]:
                     "flight_instance_id": match.get("flight_instance_id"),
                     "direction": direction,
                     "operating_date": match.get("operating_date"),
+                    "identity_key": match.get("identity_key"),
                     "source_id": source_id,
                     "source_retrieved_at": source.get("retrieved_at"),
                 }
@@ -1134,7 +1366,7 @@ def research_agent_node(state: AirportWorkflowState) -> dict:
 
 
 def _rule_outcome(state: AirportWorkflowState, rule_id: str) -> str:
-    flight_results = state.get("rule_results", [])
+    flight_results = _selected_rule_results(state)
     if not isinstance(flight_results, list):
         return "unknown"
     matches = [
@@ -1175,7 +1407,7 @@ def _operational_context(state: AirportWorkflowState) -> dict:
     else:
         gate_status = _rule_outcome(state, "RULE-004")
 
-    flight_results = state.get("rule_results", [])
+    flight_results = _selected_rule_results(state)
     if not isinstance(flight_results, list):
         flight_results = []
     runway_metadata = [
@@ -1256,14 +1488,16 @@ def _operational_context(state: AirportWorkflowState) -> dict:
 
 def decision_agent_node(state: AirportWorkflowState) -> dict:
     """Generate evidence-bounded recommendations after deterministic rules."""
-    airport_findings = state.get(
+    airport_wide_findings = state.get(
         "airport_wide_decision_findings",
         state.get("decision_findings", []),
     )
-    airport_findings = [
-        item for item in airport_findings
+    airport_wide_findings = [
+        item for item in airport_wide_findings
         if isinstance(item, dict)
     ]
+    airport_findings = _selected_airport_findings(state, airport_wide_findings)
+    rule_results = _selected_rule_results(state)
     affected_keys = {
         "".join(
             character
@@ -1300,12 +1534,12 @@ def decision_agent_node(state: AirportWorkflowState) -> dict:
         } - affected_keys) > 0
     )
     finding_counts = {
-        "airport_wide": len(airport_findings),
+        "airport_wide": len(airport_wide_findings),
         "affected_flight": len(findings),
         "related_cross_flight": related_cross_flight_findings,
     }
     evaluated_at = datetime.now(timezone.utc).isoformat()
-    for flight in state.get("rule_results", []):
+    for flight in rule_results:
         if not isinstance(flight, dict):
             continue
         identity = flight.get("flight_identity")
@@ -1400,7 +1634,30 @@ def decision_agent_node(state: AirportWorkflowState) -> dict:
             resource_type = str(conflict.get("resource_type") or "resource")
             resource_id = str(conflict.get("resource_id") or "unknown")
             raw_flights = conflict.get("affected_flights")
-            affected = [str(item) for item in raw_flights if isinstance(raw_flights, list) and str(item)]
+            affected = [
+                str(item)
+                for item in raw_flights
+                if isinstance(raw_flights, list)
+                and str(item)
+                and (
+                    state.get("selected_flight_scope") is not True
+                    or "".join(
+                        character
+                        for character in str(item).upper()
+                        if character.isalnum()
+                    ) in affected_keys
+                )
+            ]
+            contextual_flights = [
+                flight
+                for evidence in conflict.get("evidence", [])
+                if isinstance(evidence, dict)
+                and isinstance(evidence.get("provenance"), dict)
+                for flight in evidence["provenance"].get(
+                    "contextual_flights", []
+                )
+                if isinstance(flight, dict)
+            ]
             finding_id = "resource-" + hashlib.sha256(
                 f"{airport}|{resource_type}|{resource_id}|{status}".encode()
             ).hexdigest()[:16]
@@ -1415,7 +1672,12 @@ def decision_agent_node(state: AirportWorkflowState) -> dict:
                 evidence=[DecisionEvidence(
                     evidence_id=f"{finding_id}-evidence",
                     provider="local_resource_database",
-                    facts={"status": status, "resource_id": resource_id, "description": conflict.get("description")},
+                    facts={
+                        "status": status,
+                        "resource_id": resource_id,
+                        "description": conflict.get("description"),
+                        "contextual_flights": contextual_flights,
+                    },
                     limitations=list(conflict.get("missing_information") or []),
                 )],
                 missing_data=list(conflict.get("missing_information") or []),
@@ -1512,6 +1774,15 @@ def decision_agent_node(state: AirportWorkflowState) -> dict:
             )
             for flight in item.get("related_flights", [])
         } - affected_keys) > 0
+        or (
+            isinstance(item, dict)
+            and any(
+                isinstance(evidence, dict)
+                and isinstance(evidence.get("facts"), dict)
+                and bool(evidence["facts"].get("contextual_flights"))
+                for evidence in item.get("evidence", [])
+            )
+        )
     )
     finding_counts["airport_wide_resource_conflicts"] = int(
         (resource_result.get("resource_summary") or {}).get(
@@ -1564,7 +1835,7 @@ def decision_agent_node(state: AirportWorkflowState) -> dict:
         airport_wide_evidence_gaps.extend(
             (state.get("resource_result") or {}).get("missing_information", [])
         )
-    for flight in state.get("rule_results", []):
+    for flight in rule_results:
         if not isinstance(flight, dict):
             continue
         for rule in flight.get("results", []):
@@ -1576,7 +1847,7 @@ def decision_agent_node(state: AirportWorkflowState) -> dict:
                 missing_information.append(str(rule["message"]))
     rule_ids = [
         str(rule.get("rule_id"))
-        for flight in state.get("rule_results", [])
+        for flight in rule_results
         if isinstance(flight, dict)
         for rule in flight.get("results", [])
         if isinstance(rule, dict) and rule.get("rule_id")
@@ -1742,6 +2013,11 @@ def analysis_agent_node(state: AirportWorkflowState) -> dict:
             operational_context=operational_context,
             include_snapshot_predictions=analysis_enabled,
             prediction_identity_keys=prediction_identity_keys,
+            selected_identity_keys=(
+                prediction_identity_keys
+                if state.get("selected_flight_scope") is True
+                else None
+            ),
         )
         if not isinstance(result, dict):
             raise TypeError("Analysis Agent returned a non-object result.")
@@ -1807,6 +2083,15 @@ def resource_agent_node(state: AirportWorkflowState) -> dict:
             airport=state["airport"],
             analysis_result=state.get("analysis_result"),
             research_result=state.get("research_result"),
+            selected_identity_keys=(
+                [
+                    item.get("identity_key")
+                    for item in state.get("snapshot_flight_matches", [])
+                    if isinstance(item, dict) and item.get("identity_key")
+                ]
+                if state.get("selected_flight_scope") is True
+                else None
+            ),
             operational_context=state.get("decision_context"),
             runway_code=state.get("runway_code"),
             permission_request_id=state.get("permission_request_id"),

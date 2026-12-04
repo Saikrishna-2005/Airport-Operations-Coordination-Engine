@@ -126,6 +126,7 @@ class ResourceRecommendation(BaseModel):
 class ResourceOptimizationResult(BaseModel):
     optimization_status: Literal["FEASIBLE", "INFEASIBLE", "UNKNOWN"]
     optimization_method: str
+    affected_flight_instances: list[dict[str, Any]] = Field(default_factory=list)
     recommended_candidate: str | None = None
     feasible_candidates: list[dict[str, Any]] = Field(default_factory=list)
     rejected_candidates: list[dict[str, Any]] = Field(default_factory=list)

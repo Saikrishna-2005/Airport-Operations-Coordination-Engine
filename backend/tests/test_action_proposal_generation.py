@@ -277,6 +277,72 @@ class ActionProposalGenerationTests(unittest.TestCase):
         self.assertEqual(result.validation_results, [])
         get_llm.assert_not_called()
 
+    def test_action_proposal_research_context_uses_selected_instance_identity(self):
+        from app.agents.analysis_agent import snapshot_identity_key
+        from app.api.action_approval import _selected_research_for_action_proposals
+
+        selected_departure = {
+            "flight_id": "selected-departure",
+            "direction": "departure",
+            "operational_data": {
+                "flight_number": "6E200",
+                "origin_airport": "HYD",
+                "destination_airport": "DEL",
+                "scheduled_departure": "2026-12-04T07:30:00Z",
+            },
+        }
+        unrelated_arrival = {
+            "flight_id": "unselected-arrival",
+            "direction": "arrival",
+            "operational_data": {
+                "flight_number": "6E200",
+                "origin_airport": "DEL",
+                "destination_airport": "HYD",
+                "scheduled_arrival": "2026-12-04T09:30:00Z",
+            },
+        }
+        unrelated_flight = {
+            "flight_id": "unrelated-flight",
+            "direction": "departure",
+            "operational_data": {
+                "flight_number": "AI500",
+                "origin_airport": "HYD",
+                "destination_airport": "BOM",
+                "scheduled_departure": "2026-12-04T08:30:00Z",
+            },
+        }
+        selected_identity = snapshot_identity_key("HYD", selected_departure)
+
+        result = _selected_research_for_action_proposals("HYD", {
+            "data_mode": "synthetic",
+            "airport_snapshot": {
+                "rows": [
+                    selected_departure,
+                    unrelated_arrival,
+                    unrelated_flight,
+                ],
+                "weather": {"status": "unavailable"},
+            },
+            "affected_flight_matches": [{
+                "flight_number": "6E200",
+                "identity_key": selected_identity,
+                "row": selected_departure,
+            }],
+        })
+
+        self.assertEqual(
+            [row["flight_id"] for row in result["airport_snapshot"]["rows"]],
+            ["selected-departure"],
+        )
+        self.assertEqual(
+            [item["identity_key"] for item in result["affected_flight_matches"]],
+            [selected_identity],
+        )
+        self.assertEqual(
+            result["airport_snapshot"]["weather"],
+            {"status": "unavailable"},
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

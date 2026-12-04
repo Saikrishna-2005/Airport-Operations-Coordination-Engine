@@ -915,3 +915,348 @@ def test_resource_snapshot_fingerprint_tracks_all_snapshot_rows():
     assert _snapshot_fingerprint("XYZ", snapshot) == original
     snapshot["rows"][0]["operational_data"]["arrival_gate"] = "A2"
     assert _snapshot_fingerprint("XYZ", snapshot) != original
+
+
+def _selected_resource_analysis(flights):
+    source_id = "live-hyd-snapshot"
+    instances = []
+    for item in flights:
+        direction = item["direction"]
+        instances.append({
+            "airport_code": "HYD",
+            "flight_instance_id": item["flight_instance_id"],
+            "flight_number": item["flight_number"],
+            "direction": direction,
+            "operating_date": item["operating_date"],
+            "origin": item.get("origin", "HYD" if direction == "departure" else "DEL"),
+            "destination": item.get("destination", "DEL" if direction == "departure" else "HYD"),
+            "scheduled_departure": item.get(
+                "scheduled_departure", "2026-12-04T09:00:00+00:00"
+            ),
+            "scheduled_arrival": item.get(
+                "scheduled_arrival", "2026-12-04T09:00:00+00:00"
+            ),
+            "gate": item.get("gate"),
+            "source_provenance": {
+                "source_id": source_id,
+                "provider": "cirium",
+                "data_type": "live",
+            },
+        })
+    return {
+        "resource_context": {
+            "airport_code": "HYD",
+            "analysis_timestamp": "2026-12-04T08:00:00+00:00",
+            "data_source": "cirium",
+            "snapshot_status": "FRESH_CACHED",
+            "data_freshness": {"stale": False},
+            "source_provenance": [{
+                "source_id": source_id,
+                "provider": "cirium",
+                "data_type": "live",
+            }],
+            "flight_instances": instances,
+        },
+        "airport_summary": {
+            "total_flight_instances_received": len(flights),
+            "flights_assessed": len(flights),
+            "duplicates_removed": 0,
+            "malformed_rows": 0,
+            "not_processed": 0,
+        },
+    }
+
+
+def _resource_identity_key(flight):
+    number = "".join(
+        character
+        for character in flight["flight_number"].upper()
+        if character.isalnum()
+    )
+    return "|".join((
+        "HYD",
+        number,
+        flight["direction"],
+        flight["operating_date"],
+        flight["flight_instance_id"],
+        flight.get("origin", "HYD" if flight["direction"] == "departure" else "DEL"),
+        flight.get("destination", "DEL" if flight["direction"] == "departure" else "HYD"),
+    ))
+
+
+def _run_scoped_resource_agent(
+    analysis_result,
+    selected_keys,
+    *,
+    gate_inventory=None,
+    gate_records=None,
+):
+    from unittest.mock import patch
+    from app.agents import resource_agent
+
+    with (
+        patch.object(
+            resource_agent,
+            "get_gate_records",
+            return_value=gate_records if gate_records is not None else [],
+        ),
+        patch.object(
+            resource_agent,
+            "get_gate_inventory",
+            return_value=gate_inventory or [],
+        ),
+        patch.object(
+            resource_agent,
+            "get_staff_resource_records",
+            return_value={"staff": [], "shifts": [], "allocations": []},
+        ),
+        patch.object(resource_agent, "get_latest_permission_records", return_value={}),
+        patch.object(resource_agent, "get_airport_runways", return_value=[]),
+        patch.object(resource_agent.airport_lookup, "get_airport", return_value=object()),
+        patch.object(resource_agent.airport_lookup, "airport_runways", return_value=[]),
+    ):
+        return resource_agent.run_resource_agent(
+            airport="HYD",
+            analysis_result=analysis_result,
+            research_result={"data_mode": "live"},
+            selected_identity_keys=selected_keys,
+        )
+
+
+def test_selected_resource_scope_keeps_airport_context_and_deduplicates_unknowns():
+    flights = [{
+        "flight_instance_id": f"instance-{index}",
+        "flight_number": "6E6481" if index == 0 else f"AI{index:04d}",
+        "direction": "departure",
+        "operating_date": "2026-12-04",
+    } for index in range(161)]
+    selected_key = _resource_identity_key(flights[0])
+
+    result = _run_scoped_resource_agent(
+        _selected_resource_analysis(flights),
+        {selected_key},
+    )
+
+    assert result.flight_coverage["records_received"] == 161
+    assert result.flight_coverage["available"] == 1
+    assert result.flight_coverage["assessed"] == 1
+    assert result.flight_coverage["excluded"] == 160
+    assert len(result.gate_assessments) == 1
+    assert result.gate_assessments[0].flight_instance_id == "instance-0"
+    assert result.resource_summary["airport_wide"]["gate"]["unknown"] == 161
+    assert result.resource_summary["affected_flights"]["6E6481"]["gate"]["unknown"] == 1
+
+    gate_recommendations = [
+        item for item in result.advisory_recommendations
+        if item.recommendation_id.startswith("gate-assignment-review-")
+    ]
+    assert len(gate_recommendations) == 1
+    assert gate_recommendations[0].affected_flights == ["6E6481"]
+    assert "1 selected flight instance" in gate_recommendations[0].issue_description
+    gate_coverage = gate_recommendations[0].evidence[0].provenance
+    assert gate_coverage["assessed_flight_reports"] == 1
+    assert gate_coverage["reported_gate_assignments"] == 0
+    assert gate_coverage["unreported_gate_assignments"] == 1
+    assert not any("airport_wide" in key for key in gate_coverage)
+    assert len(result.optimization_results) == 1
+    assert result.optimization_results[0].optimization_status == "UNKNOWN"
+    assert result.optimization_results[0].affected_flight_instances[0]["flight_instance_id"] == "instance-0"
+    assert result.gate_assessments[0].alternative_candidates == []
+    assert result.gate_assessments[0].assigned_gate is None
+    assert gate_recommendations[0].requires_human_review is True
+    assert "No gate assignment is inferred." in gate_recommendations[0].constraints
+    assert len(result.missing_information) == len(set(result.missing_information))
+
+
+def test_selected_gate_recommendation_counts_include_reported_and_missing_targets():
+    flights = [
+        {
+            "flight_instance_id": "reported-instance",
+            "flight_number": "6E6481",
+            "direction": "departure",
+            "operating_date": "2026-12-04",
+            "gate": "A1",
+        },
+        {
+            "flight_instance_id": "missing-instance",
+            "flight_number": "AI1001",
+            "direction": "departure",
+            "operating_date": "2026-12-04",
+        },
+        {
+            "flight_instance_id": "unselected-instance",
+            "flight_number": "AI2002",
+            "direction": "departure",
+            "operating_date": "2026-12-04",
+        },
+    ]
+    selected_keys = {
+        _resource_identity_key(flights[0]),
+        _resource_identity_key(flights[1]),
+    }
+
+    result = _run_scoped_resource_agent(
+        _selected_resource_analysis(flights),
+        selected_keys,
+    )
+
+    recommendation = next(
+        item for item in result.advisory_recommendations
+        if item.recommendation_id.startswith("gate-assignment-review-")
+    )
+    coverage = recommendation.evidence[0].provenance
+    assert recommendation.affected_flights == ["AI1001"]
+    assert coverage["assessed_flight_reports"] == 2
+    assert coverage["reported_gate_assignments"] == 1
+    assert coverage["unreported_gate_assignments"] == 1
+    assert not any("airport_wide" in key for key in coverage)
+    assert result.flight_coverage["available"] == 2
+    assert result.resource_coverage["gate_assignments_reported"] == 1
+    assert result.resource_coverage["gate_assignments_missing"] == 1
+
+
+def test_selected_resource_scope_distinguishes_duplicate_flight_instances():
+    flights = [
+        {
+            "flight_instance_id": "arrival-selected",
+            "flight_number": "6E200",
+            "direction": "arrival",
+            "operating_date": "2026-12-04",
+        },
+        {
+            "flight_instance_id": "departure-selected",
+            "flight_number": "6E200",
+            "direction": "departure",
+            "operating_date": "2026-12-04",
+        },
+        {
+            "flight_instance_id": "arrival-unselected",
+            "flight_number": "6E200",
+            "direction": "arrival",
+            "operating_date": "2026-12-05",
+        },
+    ]
+    selected_keys = {
+        _resource_identity_key(flights[0]),
+        _resource_identity_key(flights[1]),
+    }
+
+    result = _run_scoped_resource_agent(
+        _selected_resource_analysis(flights),
+        selected_keys,
+    )
+
+    assert {
+        item.flight_instance_id for item in result.gate_assessments
+    } == {"arrival-selected", "departure-selected"}
+    assert len(result.optimization_results) == 1
+    assert {
+        item["flight_instance_id"]
+        for item in result.optimization_results[0].affected_flight_instances
+    } == {"arrival-selected", "departure-selected"}
+    gate_recommendation = next(
+        item for item in result.advisory_recommendations
+        if item.recommendation_id.startswith("gate-assignment-review-")
+    )
+    assert gate_recommendation.evidence[0].provenance["unreported_gate_assignments"] == 2
+    assert {
+        item["flight_instance_id"]
+        for item in gate_recommendation.evidence[0].provenance["affected_flight_instances"]
+    } == {"arrival-selected", "departure-selected"}
+
+
+def test_snapshot_gate_overlap_is_unknown_across_operating_dates():
+    flights = [
+        {
+            "flight_instance_id": "selected-instance",
+            "flight_number": "6E6481",
+            "direction": "departure",
+            "operating_date": "2026-12-04",
+            "gate": "A1",
+        },
+        {
+            "flight_instance_id": "context-instance",
+            "flight_number": "AI500",
+            "direction": "departure",
+            "operating_date": "2026-12-05",
+            "gate": "A1",
+        },
+    ]
+    result = _run_scoped_resource_agent(
+        _selected_resource_analysis(flights),
+        {_resource_identity_key(flights[0])},
+        gate_inventory=["A1", "A2"],
+    )
+
+    assert len(result.gate_assessments) == 1
+    assert result.gate_assessments[0].status == "UNKNOWN"
+    assert result.gate_assessments[0].conflicting_flights == []
+    assert result.gate_assessments[0].evidence[0].source == "normalized_flight_snapshot"
+    assert all(
+        item.source_type != "database"
+        for item in result.gate_assessments[0].evidence
+    )
+    assert result.conflicts == []
+    assert not any(
+        item.recommendation_id.startswith("review-gate-")
+        for item in result.advisory_recommendations
+    )
+    assert result.gate_assessments[0].alternative_candidates == ["A2"]
+
+
+def test_database_gate_overlap_remains_confirmed_with_contextual_flight_evidence():
+    flights = [
+        {
+            "flight_instance_id": "selected-instance",
+            "flight_number": "6E6481",
+            "direction": "departure",
+            "operating_date": "2026-12-04",
+            "gate": "A1",
+        },
+        {
+            "flight_instance_id": "context-instance",
+            "flight_number": "AI500",
+            "direction": "departure",
+            "operating_date": "2026-12-04",
+            "gate": "A2",
+        },
+    ]
+    result = _run_scoped_resource_agent(
+        _selected_resource_analysis(flights),
+        {_resource_identity_key(flights[0])},
+        gate_inventory=["A1", "A2"],
+        gate_records=[{
+            "airport_code": "HYD",
+            "flight_number": "AI500",
+            "gate_id": "A1",
+            "start_minute": 550,
+            "end_minute": 610,
+        }],
+    )
+
+    assert len(result.gate_assessments) == 1
+    assessment = result.gate_assessments[0]
+    assert assessment.status == "CONFLICT"
+    assert assessment.conflicting_flights == ["AI500"]
+    database_evidence = next(
+        item for item in assessment.evidence
+        if item.source_type == "database"
+    )
+    assert database_evidence.provenance["contextual_flights"] == [{
+        "flight_number": "AI500",
+        "flight_scope": "contextual_evidence",
+    }]
+    assert len(result.conflicts) == 1
+    assert result.conflicts[0].affected_flights == ["6E6481"]
+    conflict_evidence = result.conflicts[0].evidence[0]
+    assert conflict_evidence.source_type == "database"
+    assert conflict_evidence.provenance["contextual_flights"] == [{
+        "flight_number": "AI500",
+        "flight_scope": "contextual_evidence",
+    }]
+    recommendation = next(
+        item for item in result.advisory_recommendations
+        if item.recommendation_id.startswith("review-gate-")
+    )
+    assert recommendation.affected_flights == ["6E6481"]
+    assert assessment.assigned_gate == "A1"

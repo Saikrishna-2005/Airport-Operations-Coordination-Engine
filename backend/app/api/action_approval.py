@@ -8,6 +8,7 @@ from app.agents.decision_agent import (
     DecisionRuleConfig,
     evidence_is_stale,
 )
+from app.agents.analysis_agent import snapshot_identity_key
 from app.core.permissions import require_roles
 from app.database.connection import get_db_connection
 from app.database.audit import log_audit_event
@@ -49,6 +50,40 @@ def _workflow_capacity_assessments(input_data: dict) -> list[dict] | None:
         return None
     requests = [ResourceRequest.model_validate(item) for item in requests_data]
     return evaluate_resource_requests(str(input_data.get("airport") or ""), requests)
+
+
+def _selected_research_for_action_proposals(
+    airport: str,
+    research_result: dict | None,
+) -> dict | None:
+    if not isinstance(research_result, dict):
+        return research_result
+    snapshot = research_result.get("airport_snapshot")
+    if not isinstance(snapshot, dict):
+        return research_result
+
+    matches = research_result.get("affected_flight_matches")
+    matches = matches if isinstance(matches, list) else []
+    selected_matches = [
+        item for item in matches
+        if isinstance(item, dict) and item.get("identity_key")
+    ]
+    selected_keys = {item["identity_key"] for item in selected_matches}
+    rows = snapshot.get("rows")
+    rows = rows if isinstance(rows, list) else []
+    scoped_snapshot = {
+        **snapshot,
+        "rows": [
+            row for row in rows
+            if isinstance(row, dict)
+            and snapshot_identity_key(airport, row) in selected_keys
+        ],
+    }
+    return {
+        **research_result,
+        "airport_snapshot": scoped_snapshot,
+        "affected_flight_matches": selected_matches,
+    }
 
 
 def _proposal_response_rows(rows):
@@ -420,7 +455,10 @@ def generate_workflow_action_proposals(
             workflow_id=workflow_id,
             airport=airport,
             planning_result=planning_result,
-            research_result=research_result,
+            research_result=_selected_research_for_action_proposals(
+                airport,
+                research_result,
+            ),
             rule_results=rule_results,
             gate_information=gate_result or {},
             analysis_result=analysis_result,

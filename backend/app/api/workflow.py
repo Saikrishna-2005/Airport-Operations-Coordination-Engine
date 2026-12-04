@@ -394,6 +394,7 @@ def start_workflow(
             "disruption": input_data["disruption"],
             "planning_objective": planning_objective,
             "affected_flights": input_data["affected_flights"],
+            "selected_flight_scope": True,
             "gate_request": gate_request,
             "permission_request_id": input_data.get("permission_request_id"),
             "requested_by": user_id,

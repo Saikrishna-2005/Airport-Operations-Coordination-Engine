@@ -86,21 +86,35 @@ def resolve_snapshot_flight_selections(
         else ("cirium-synthetic", "synthetic") if data_mode == "synthetic"
         else None
     )
-    selector_map: dict[str, dict] = {}
+    selector_map: dict[str, list[dict]] = {}
     for selector in selectors or []:
         if not isinstance(selector, dict):
             continue
         key = _normalized_flight_number(selector.get("flight_number"))
         if key:
-            selector_map[key] = selector
+            selector_map.setdefault(key, []).append(selector)
 
     selected = []
     gaps = []
     rows = snapshot.get("rows")
     rows = rows if isinstance(rows, list) else []
+    selection_requests = []
+    seen_numbers = set()
     for requested in flight_numbers:
         number_key = _normalized_flight_number(requested)
-        selector = selector_map.get(number_key, {})
+        if not number_key or number_key in seen_numbers:
+            continue
+        seen_numbers.add(number_key)
+        matching_selectors = selector_map.get(number_key)
+        if matching_selectors:
+            selection_requests.extend(
+                (requested, selector) for selector in matching_selectors
+            )
+        else:
+            selection_requests.append((requested, {}))
+
+    for requested, selector in selection_requests:
+        number_key = _normalized_flight_number(requested)
         candidates = []
         identity_incomplete = False
         for row in rows:
@@ -168,7 +182,12 @@ def resolve_snapshot_flight_selections(
                 unique_candidates.append(candidate)
 
         if len(unique_candidates) == 1:
-            selected.append(unique_candidates[0])
+            candidate = unique_candidates[0]
+            if not any(
+                item["identity_key"] == candidate["identity_key"]
+                for item in selected
+            ):
+                selected.append(candidate)
         elif len(unique_candidates) > 1:
             gaps.append({
                 "flight_number": str(requested).strip().upper(),
@@ -979,6 +998,7 @@ def run_analysis(
     operational_context=None,
     include_snapshot_predictions=True,
     prediction_identity_keys=None,
+    selected_identity_keys=None,
 ):
     notes = list(extra_notes or [])
     research_result = research_result if isinstance(research_result, dict) else {}
@@ -1035,6 +1055,13 @@ def run_analysis(
         selected_rows = unique_rows
         not_processed = 0
         source_map = _snapshot_source_map(airport_snapshot)
+        scoped_rows = selected_rows
+        if selected_identity_keys is not None:
+            selected_identity_keys = set(selected_identity_keys)
+            scoped_rows = [
+                row for row in selected_rows
+                if snapshot_identity_key(airport, row) in selected_identity_keys
+            ]
         if prediction_identity_keys is None:
             resolved_selections, _ = resolve_snapshot_flight_selections(
                 airport,
@@ -1086,7 +1113,13 @@ def run_analysis(
         )
         snapshot_summary = {
             "total_flight_instances_received": len(raw_rows),
-            "flights_assessed": len(assessments) if include_snapshot_predictions else len(resource_flights),
+            "flights_assessed": (
+                len(assessments)
+                if include_snapshot_predictions
+                else len(scoped_rows)
+                if selected_identity_keys is not None
+                else len(resource_flights)
+            ),
             "successful_predictions": sum(item["status"] == "ok" for item in assessments),
             "unsupported_flights": sum(item["status"] == "unsupported" for item in assessments),
             "missing_feature_flights": sum(item["status"] == "missing_features" for item in assessments),
@@ -1098,7 +1131,7 @@ def run_analysis(
             "low_risk_flights": sum(item["risk_level"] == "Low" for item in assessments),
             "operational_risk_findings": sum(
                 _snapshot_row_has_operational_risk(row)
-                for row in selected_rows
+                for row in scoped_rows
             ),
             "duplicates_removed": duplicates,
             "not_processed": not_processed,

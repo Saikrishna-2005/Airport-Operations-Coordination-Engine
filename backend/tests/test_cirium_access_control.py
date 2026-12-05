@@ -6,6 +6,7 @@ from fastapi.testclient import TestClient
 
 from app.api import airport_board, auth, flights, research
 from app.core.dependencies import get_current_user
+from app.research_agent.tools import cirium_tool
 from app.research_agent.schemas import (
     DataMode,
     ResearchResult,
@@ -60,16 +61,32 @@ class CiriumAccessControlTests(unittest.TestCase):
         live_refresh.assert_not_called()
         provider.assert_not_called()
 
-    def test_non_admin_live_refresh_is_rejected_before_provider_path(self):
+    def test_non_admin_live_refresh_uses_authenticated_identity_and_cannot_force_cache_bypass(self):
+        result = {
+            "data_mode": "live",
+            "rows": [],
+            "refresh_attempted": False,
+            "refresh_outcome": "cached_fresh",
+        }
         with patch.object(airport_board.settings, "DATA_MODE", "live"), \
              patch.object(airport_board, "resolve") as resolve_airport, \
-             patch.object(airport_board, "_coalesced_live_board") as live_refresh, \
+             patch.object(
+                 airport_board,
+                 "_coalesced_live_board",
+                 return_value=result,
+             ) as live_refresh, \
              patch.object(airport_board, "get_airport_board") as provider:
-            response = self.client.post("/api/airport-board/DEL/refresh")
+            response = self.client.post(
+                "/api/airport-board/DEL/refresh",
+                params={"force": "true"},
+            )
 
-        self.assertEqual(response.status_code, 403)
-        resolve_airport.assert_not_called()
-        live_refresh.assert_not_called()
+        self.assertEqual(response.status_code, 200)
+        resolve_airport.assert_called_once_with("DEL")
+        live_refresh.assert_called_once()
+        self.assertEqual(live_refresh.call_args.kwargs["initiator_user_id"], "test-user")
+        self.assertFalse(live_refresh.call_args.kwargs["force_refresh"])
+        self.assertFalse(live_refresh.call_args.kwargs["rate_limit_exempt"])
         provider.assert_not_called()
 
     def test_admin_live_refresh_remains_available(self):
@@ -95,6 +112,16 @@ class CiriumAccessControlTests(unittest.TestCase):
         self.assertEqual(response.json(), result)
         live_refresh.assert_called_once()
         self.assertFalse(live_refresh.call_args.kwargs["force_refresh"])
+        self.assertEqual(live_refresh.call_args.kwargs["initiator_user_id"], "admin-user")
+        self.assertTrue(live_refresh.call_args.kwargs["rate_limit_exempt"])
+
+    def test_internal_live_board_call_requires_refresh_initiation_callback(self):
+        with patch.object(cirium_tool.settings, "DATA_MODE", "live"), \
+             patch.object(cirium_tool, "_get_live_flights") as live_flights:
+            response = cirium_tool.get_airport_board("DEL")
+
+        self.assertEqual(response["errors"][0]["code"], "CIRIUM_REFRESH_INITIATOR_REQUIRED")
+        live_flights.assert_not_called()
 
     def test_synthetic_refresh_remains_available_to_authenticated_users(self):
         result = {

@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from app.api import airport_board
+from app.research_agent.tools.cirium_refresh_rate_limit import CiriumRefreshRateLimiter
 from app.database import cirium_snapshots
 from app.research_agent.tools.airport_lookup import Airport
 
@@ -315,10 +316,19 @@ class AirportBoardSnapshotTests(unittest.TestCase):
         self.quota_patch = patch.object(airport_board, "ApiQuota", return_value=self.quota)
         self.quota_patch.start()
         self.addCleanup(self.quota_patch.stop)
+        self.rate_limit_path = Path(self.temp.name) / "cirium-refresh-rate-limit.db"
+        self.rate_limiter_patch = patch.object(
+            airport_board,
+            "CiriumRefreshRateLimiter",
+            side_effect=lambda: CiriumRefreshRateLimiter(self.rate_limit_path),
+        )
+        self.rate_limiter_patch.start()
+        self.addCleanup(self.rate_limiter_patch.stop)
         self.scoped_quota_factory = airport_board.ApiQuota.for_verified_subscription
         self.scoped_quota_factory.return_value = self.quota
         provider_patch = patch.object(airport_board, "get_airport_board", return_value=_snapshot_payload())
         self.provider = provider_patch.start()
+        self.provider.side_effect = self._mock_provider
         self.addCleanup(provider_patch.stop)
         airport_board._airport_locks.clear()
         airport_board._live_refreshes.clear()
@@ -327,6 +337,17 @@ class AirportBoardSnapshotTests(unittest.TestCase):
         connection = sqlite3.connect(self.db_path, timeout=10)
         connection.row_factory = sqlite3.Row
         return connection
+
+    def live_board(self, airport):
+        return airport_board._coalesced_live_board(
+            airport_board.resolve(airport),
+            initiator_user_id="snapshot-test",
+        )
+
+    def _mock_provider(self, _airport, *, on_request_reserved=None):
+        if on_request_reserved is not None:
+            on_request_reserved()
+        return self.provider.return_value
 
     def _make_snapshot_stale(self):
         old = (datetime.now(timezone.utc) - timedelta(minutes=10)).isoformat()
@@ -369,12 +390,12 @@ class AirportBoardSnapshotTests(unittest.TestCase):
             connection.close()
 
     def test_success_is_persisted_and_reused_after_process_cache_is_cleared(self):
-        first = airport_board.board("DEL")
+        first = self.live_board("DEL")
         self.assertEqual(first["snapshot_status"], "LIVE")
         self.assertEqual(first["rows"][0]["operational_data"]["arrival_gate"], "G12")
 
         airport_board._airport_locks.clear()
-        second = airport_board.board("DEL")
+        second = self.live_board("DEL")
 
         self.assertEqual(second["snapshot_status"], "FRESH_CACHED")
         self.assertEqual(second["rows"], first["rows"])
@@ -385,7 +406,7 @@ class AirportBoardSnapshotTests(unittest.TestCase):
         invalid["rows"][0]["operational_data"]["destination_airport"] = "HYD"
         self.provider.return_value = invalid
 
-        result = airport_board.board("DEL")
+        result = self.live_board("DEL")
 
         self.assertEqual(result["snapshot_status"], "LIVE")
         self.assertEqual(len(result["rows"]), 1)
@@ -418,7 +439,7 @@ class AirportBoardSnapshotTests(unittest.TestCase):
         partial["rows"] = partial["rows"][:1]
         self.provider.return_value = partial
 
-        result = airport_board.board("DEL")
+        result = self.live_board("DEL")
 
         self.assertEqual(result["snapshot_status"], "STALE_CACHED")
         self.assertTrue(result["stale"])
@@ -436,7 +457,7 @@ class AirportBoardSnapshotTests(unittest.TestCase):
         self._make_snapshot_stale()
         self.quota.used = 50
 
-        result = airport_board.board("DEL")
+        result = self.live_board("DEL")
 
         self.assertEqual(result["snapshot_status"], "STALE_CACHED")
         self.assertEqual(result["data_mode"], "stale_cached")
@@ -449,7 +470,7 @@ class AirportBoardSnapshotTests(unittest.TestCase):
     def test_exhausted_budget_without_snapshot_is_explicitly_unavailable(self):
         self.quota.used = 50
 
-        result = airport_board.board("DEL")
+        result = self.live_board("DEL")
 
         self.assertEqual(result["snapshot_status"], "UNAVAILABLE")
         self.assertEqual(result["rows"], [])
@@ -461,7 +482,7 @@ class AirportBoardSnapshotTests(unittest.TestCase):
         self.quota.initialized = False
         airport_board.settings.CIRIUM_INITIAL_USED = 50
 
-        result = airport_board.board("DEL")
+        result = self.live_board("DEL")
 
         self.assertEqual(result["snapshot_status"], "UNAVAILABLE")
         self.provider.assert_not_called()
@@ -496,7 +517,7 @@ class AirportBoardSnapshotTests(unittest.TestCase):
         cirium_snapshots.save_cirium_snapshot("DEL", _snapshot_payload())
         self.quota.used = 50
 
-        result = airport_board.board("HYD")
+        result = self.live_board("HYD")
 
         self.assertEqual(result["snapshot_status"], "UNAVAILABLE")
         self.assertEqual(result["rows"], [])
@@ -506,7 +527,7 @@ class AirportBoardSnapshotTests(unittest.TestCase):
         cirium_snapshots.save_cirium_snapshot("DEL", _snapshot_payload())
         self.quota.used = 50
 
-        result = airport_board.board("DEL")
+        result = self.live_board("DEL")
 
         self.assertEqual(result["snapshot_status"], "FRESH_CACHED")
         self.assertEqual(result["quota_status"], "exhausted")
@@ -556,7 +577,7 @@ class AirportBoardSnapshotTests(unittest.TestCase):
         finally:
             connection.close()
 
-        result = airport_board.board("DEL")
+        result = self.live_board("DEL")
 
         self.assertEqual(result["snapshot_status"], "FRESH_CACHED")
         self.assertEqual(len(result["rows"]), 2)
@@ -567,9 +588,12 @@ class AirportBoardSnapshotTests(unittest.TestCase):
         cirium_snapshots.save_cirium_snapshot("DEL", _snapshot_payload())
         self._make_snapshot_invalid()
 
-        recovered = airport_board.refresh_board("DEL", force=True)
+        recovered = airport_board.refresh_board(
+            "DEL", force=True,
+            current_user={"user_id": "test-admin", "role": "admin"},
+        )
         reloaded = cirium_snapshots.load_cirium_snapshot("DEL")
-        cached = airport_board.board("DEL")
+        cached = self.live_board("DEL")
 
         self.assertEqual(recovered["snapshot_status"], "LIVE")
         self.assertTrue(recovered["refresh_attempted"])
@@ -587,7 +611,7 @@ class AirportBoardSnapshotTests(unittest.TestCase):
         cirium_snapshots.save_cirium_snapshot("DEL", _snapshot_payload())
         self._make_snapshot_invalid()
 
-        result = airport_board.board("DEL")
+        result = self.live_board("DEL")
 
         self.assertEqual(result["snapshot_status"], "UNAVAILABLE")
         self.assertEqual(result["refresh_outcome"], "blocked")
@@ -610,7 +634,10 @@ class AirportBoardSnapshotTests(unittest.TestCase):
         self._make_snapshot_invalid()
         self.quota.used = 50
 
-        result = airport_board.refresh_board("DEL", force=True)
+        result = airport_board.refresh_board(
+            "DEL", force=True,
+            current_user={"user_id": "test-admin", "role": "admin"},
+        )
 
         self.assertEqual(result["snapshot_status"], "UNAVAILABLE")
         self.assertEqual(result["quota_status"], "exhausted")
@@ -626,7 +653,10 @@ class AirportBoardSnapshotTests(unittest.TestCase):
         self._make_snapshot_invalid()
         airport_board.settings.CIRIUM_ENABLED = False
 
-        result = airport_board.refresh_board("DEL", force=True)
+        result = airport_board.refresh_board(
+            "DEL", force=True,
+            current_user={"user_id": "test-admin", "role": "admin"},
+        )
 
         self.assertEqual(result["snapshot_status"], "UNAVAILABLE")
         self.assertEqual(result["quota_status"], "disabled")
@@ -644,7 +674,10 @@ class AirportBoardSnapshotTests(unittest.TestCase):
         failed["errors"] = [{"code": "CIRIUM_HTTP_503", "message": "Unavailable"}]
         self.provider.return_value = failed
 
-        result = airport_board.refresh_board("DEL", force=True)
+        result = airport_board.refresh_board(
+            "DEL", force=True,
+            current_user={"user_id": "test-admin", "role": "admin"},
+        )
 
         self.assertEqual(result["snapshot_status"], "UNAVAILABLE")
         self.assertEqual(result["rows"], [])
@@ -668,7 +701,10 @@ class AirportBoardSnapshotTests(unittest.TestCase):
         invalid["rows"][0]["operational_data"]["destination_airport"] = "HYD"
         self.provider.return_value = invalid
 
-        result = airport_board.refresh_board("DEL", force=True)
+        result = airport_board.refresh_board(
+            "DEL", force=True,
+            current_user={"user_id": "test-admin", "role": "admin"},
+        )
 
         connection = self.connection()
         try:
@@ -689,7 +725,10 @@ class AirportBoardSnapshotTests(unittest.TestCase):
             "load_cirium_snapshot",
             side_effect=sqlite3.OperationalError("database unavailable"),
         ), patch.object(airport_board, "_quota_state") as quota_state:
-            result = airport_board.refresh_board("DEL", force=True)
+            result = airport_board.refresh_board(
+                "DEL", force=True,
+                current_user={"user_id": "test-admin", "role": "admin"},
+            )
 
         self.assertEqual(result["snapshot_status"], "UNAVAILABLE")
         self.assertTrue(any(
@@ -703,7 +742,7 @@ class AirportBoardSnapshotTests(unittest.TestCase):
     def test_valid_jfk_snapshot_still_uses_cached_data_without_provider_request(self):
         cirium_snapshots.save_cirium_snapshot("JFK", _snapshot_payload("JFK"))
 
-        result = airport_board.board("JFK")
+        result = self.live_board("JFK")
 
         self.assertEqual(result["snapshot_status"], "FRESH_CACHED")
         self.assertEqual(len(result["rows"]), 2)
@@ -712,7 +751,10 @@ class AirportBoardSnapshotTests(unittest.TestCase):
     def test_manual_refresh_bypasses_cache_ttl_but_persists_successful_response(self):
         saved = cirium_snapshots.save_cirium_snapshot("DEL", _snapshot_payload())
 
-        result = airport_board.refresh_board("DEL", force=True)
+        result = airport_board.refresh_board(
+            "DEL", force=True,
+            current_user={"user_id": "test-admin", "role": "admin"},
+        )
         loaded = cirium_snapshots.load_cirium_snapshot("DEL")
 
         self.assertEqual(result["snapshot_status"], "LIVE")
@@ -726,7 +768,10 @@ class AirportBoardSnapshotTests(unittest.TestCase):
         self._make_snapshot_stale()
         self.quota.used = 50
 
-        result = airport_board.refresh_board("DEL", force=True)
+        result = airport_board.refresh_board(
+            "DEL", force=True,
+            current_user={"user_id": "test-admin", "role": "admin"},
+        )
 
         self.assertEqual(result["snapshot_status"], "STALE_CACHED")
         self.assertEqual(result["refresh_outcome"], "blocked")
@@ -736,7 +781,10 @@ class AirportBoardSnapshotTests(unittest.TestCase):
     def test_automatic_refresh_reuses_snapshot_inside_backend_ttl(self):
         cirium_snapshots.save_cirium_snapshot("DEL", _snapshot_payload())
 
-        result = airport_board.refresh_board("DEL", force=False)
+        result = airport_board.refresh_board(
+            "DEL", force=False,
+            current_user={"user_id": "test-admin", "role": "admin"},
+        )
 
         self.assertEqual(result["snapshot_status"], "FRESH_CACHED")
         self.assertEqual(result["refresh_outcome"], "cached_fresh")
@@ -764,7 +812,11 @@ class AirportBoardSnapshotTests(unittest.TestCase):
 
         def refresh():
             try:
-                results.append(airport_board.refresh_board("DEL", force=True))
+                results.append(airport_board.refresh_board(
+                    "DEL",
+                    force=True,
+                    current_user={"user_id": "test-admin", "role": "admin"},
+                ))
             except Exception as exc:
                 failures.append(exc)
 

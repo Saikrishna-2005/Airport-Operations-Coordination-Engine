@@ -153,7 +153,19 @@ class ApiQuota:
         provider = self._key(provider)
         return self._cirium_provider if provider == 'cirium' else provider
 
-    def reserve(self, provider, category, endpoint, *, limit, mode, initial_used=0, cost=1, protected=False):
+    def reserve(
+        self,
+        provider,
+        category,
+        endpoint,
+        *,
+        limit,
+        mode,
+        initial_used=0,
+        cost=1,
+        protected=False,
+        on_reserved=None,
+    ):
         """Reserve atomically. Every live HTTP attempt requires its own reservation.
 
         initial_used seeds a new category only; no automatic reset or refund.
@@ -199,6 +211,8 @@ class ApiQuota:
                     return QuotaDecision(False,'cooldown',used,max(0,limit-used))
                 if used + cost > limit:
                     return QuotaDecision(False,'budget_exhausted',used,max(0,limit-used))
+                if on_reserved is not None:
+                    on_reserved()
                 db.execute('UPDATE quota SET used=used+? WHERE provider=? AND category=?',(cost,provider,category))
                 db.execute('INSERT INTO endpoint_usage(provider,category,endpoint,attempts,credits) VALUES(?,?,?,1,?) ON CONFLICT(provider,category,endpoint) DO UPDATE SET attempts=attempts+1,credits=credits+excluded.credits',(provider,category,endpoint,cost))
                 request_id = uuid4().hex if protected else None

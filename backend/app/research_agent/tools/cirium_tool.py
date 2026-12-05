@@ -17,6 +17,9 @@ import sqlite3
 from email.utils import parsedate_to_datetime
 import math
 from app.research_agent.tools.api_quota import ApiQuota
+from app.research_agent.tools.cirium_refresh_rate_limit import (
+    RefreshRateLimitUnavailable,
+)
 
 from app.research_agent.config import settings
 from app.research_agent.schemas import (
@@ -262,7 +265,14 @@ def _cirium_query_start(airport_local_now):
     )
 
 
-def _get_live_flights(airport_code, flight_identifiers, timeout_seconds, *, airport_board=False):
+def _get_live_flights(
+    airport_code,
+    flight_identifiers,
+    timeout_seconds,
+    *,
+    airport_board=False,
+    on_request_reserved=None,
+):
     if not is_cirium_configured():
         return _error_response(flight_identifiers, "CIRIUM_NOT_CONFIGURED", "Cirium credentials are not configured.")
     try:
@@ -315,7 +325,12 @@ def _get_live_flights(airport_code, flight_identifiers, timeout_seconds, *, airp
             try:
                 decision = quota.reserve("cirium", "flight_status", f"{direction}_airport",
                     limit=settings.CIRIUM_REQUEST_BUDGET, mode="live",
-                    initial_used=initial_used, protected=True)
+                    initial_used=initial_used, protected=True,
+                    on_reserved=on_request_reserved)
+            except RefreshRateLimitUnavailable:
+                errors.append(ErrorInfo(tool="cirium_tool", code="CIRIUM_RATE_LIMIT_UNAVAILABLE",
+                    message="Persistent refresh rate limiting is unavailable; request blocked.", retryable=False))
+                break
             except (sqlite3.Error, OSError, ValueError):
                 errors.append(ErrorInfo(tool="cirium_tool", code="CIRIUM_QUOTA_UNAVAILABLE",
                     message="Local quota reservation failed; request blocked.", retryable=False))
@@ -432,7 +447,7 @@ def get_cirium_flights(airport_code: str, flight_identifiers: list[str],
     return _get_live_flights(airport_code, flight_identifiers, timeout_seconds)
 
 
-def get_airport_board(airport_code):
+def get_airport_board(airport_code, *, on_request_reserved=None):
     airport_code = get_airport(airport_code).code
     mode = DataMode(settings.DATA_MODE)
     if mode == DataMode.synthetic:
@@ -452,9 +467,25 @@ def get_airport_board(airport_code):
                                  },
                                  "operational_data": op.model_dump(mode="json")})
         return {"rows": rows, "sources": [x.model_dump(mode="json") for x in result.sources], "errors": [], "data_mode": "synthetic"}
+    if not callable(on_request_reserved):
+        return {
+            "rows": [],
+            "sources": [],
+            "errors": [{
+                "code": "CIRIUM_REFRESH_INITIATOR_REQUIRED",
+                "message": "An authenticated airport-board refresh is required; provider polling was blocked.",
+            }],
+            "data_mode": "live",
+        }
     if not settings.CIRIUM_ENABLED:
         return {"rows": [], "sources": [], "errors": [{"code": "CIRIUM_DISABLED"}], "data_mode": "live"}
-    result = _get_live_flights(airport_code, [], settings.REQUEST_TIMEOUT_SECONDS, airport_board=True)
+    result = _get_live_flights(
+        airport_code,
+        [],
+        settings.REQUEST_TIMEOUT_SECONDS,
+        airport_board=True,
+        on_request_reserved=on_request_reserved,
+    )
     if not isinstance(result, dict):
         result = {"rows": [], "sources": [], "errors": [x.model_dump(mode="json") for x in result.errors]}
     return {**result, "data_mode": "live"}

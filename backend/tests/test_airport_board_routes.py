@@ -11,7 +11,10 @@ class AirportBoardRouteCoordinateTests(unittest.TestCase):
     def setUp(self):
         app = FastAPI()
         app.include_router(airport_board.router)
-        app.dependency_overrides[airport_board.get_current_user] = lambda: {"role": "admin"}
+        app.dependency_overrides[airport_board.get_current_user] = lambda: {
+            "user_id": "test-admin",
+            "role": "admin",
+        }
         self.client = TestClient(app)
         self.addCleanup(self.client.close)
         airport_board._cache.clear()

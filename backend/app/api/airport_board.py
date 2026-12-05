@@ -6,6 +6,7 @@ from time import monotonic, time
 from datetime import datetime, timezone
 import hashlib
 import json
+import math
 import sqlite3
 from typing import Literal
 from pydantic import BaseModel, Field
@@ -20,6 +21,12 @@ from app.research_agent.tools.airport_lookup import (
     search_airports,
 )
 from app.research_agent.tools.api_quota import ApiQuota
+from app.research_agent.tools.cirium_refresh_rate_limit import (
+    CiriumRefreshRateLimiter,
+    CiriumRefreshReservation,
+    RefreshRateLimitUnavailable,
+    rate_limit_configuration,
+)
 from app.database.cirium_snapshots import (
     CiriumSnapshotValidationError,
     load_cirium_snapshot,
@@ -38,20 +45,6 @@ _airport_locks = {}
 _live_refreshes = {}
 
 router = APIRouter(prefix="/api/airport-board", dependencies=[Depends(get_current_user)])
-
-
-def _require_admin_for_live_refresh(
-    current_user: dict = Depends(get_current_user),
-) -> dict:
-    if (
-        str(settings.DATA_MODE).lower() == "live"
-        and current_user.get("role") != "admin"
-    ):
-        raise HTTPException(
-            status_code=403,
-            detail="Only administrators may initiate a live Cirium refresh.",
-        )
-    return current_user
 
 
 class SnapshotFlightRiskRequest(BaseModel):
@@ -285,7 +278,121 @@ def _snapshot_only_board(airport):
     )
 
 
-def _live_board(airport, *, force_refresh=False):
+def _rate_limit_blocked_response(
+    airport,
+    snapshot,
+    snapshot_fresh,
+    *,
+    code,
+    message,
+    retry_after_seconds=None,
+):
+    error = {"code": code, "message": message}
+    if retry_after_seconds is not None:
+        error["retry_after_seconds"] = retry_after_seconds
+    if snapshot:
+        return _snapshot_response(
+            airport,
+            snapshot,
+            snapshot_status="FRESH_CACHED" if snapshot_fresh else "STALE_CACHED",
+            quota_status="rate_limited" if code == "CIRIUM_USER_RATE_LIMITED" else "unavailable",
+            errors=[error],
+            refresh_outcome="blocked",
+        )
+    return _unavailable_response(
+        airport,
+        [error],
+        quota_status="rate_limited" if code == "CIRIUM_USER_RATE_LIMITED" else "unavailable",
+        refresh_outcome="blocked",
+    )
+
+
+def _refresh_in_progress_response(
+    airport,
+    previous_snapshot,
+    *,
+    force_refresh,
+    retry_after_seconds=None,
+):
+    snapshot, store_error = _read_persistent_snapshot(airport.code)
+    if store_error:
+        snapshot = previous_snapshot
+    ttl = max(0, settings.CIRIUM_CACHE_TTL_SECONDS)
+    fresh = bool(snapshot and ttl > 0 and snapshot["snapshot_age_seconds"] < ttl)
+    if fresh and not force_refresh and not store_error:
+        return _snapshot_response(
+            airport,
+            snapshot,
+            snapshot_status="FRESH_CACHED",
+            quota_status="pending",
+            refresh_outcome="cached_fresh",
+        )
+
+    error = {
+        "code": "CIRIUM_REFRESH_IN_PROGRESS",
+        "message": "Another worker is refreshing this airport; no duplicate provider request was started.",
+    }
+    if retry_after_seconds is not None:
+        error["retry_after_seconds"] = retry_after_seconds
+    errors = [error]
+    if store_error:
+        errors.append(store_error)
+    if snapshot:
+        return _snapshot_response(
+            airport,
+            snapshot,
+            snapshot_status="FRESH_CACHED" if fresh else "STALE_CACHED",
+            quota_status="pending",
+            errors=errors,
+            refresh_outcome="refresh_in_progress",
+        )
+    return _unavailable_response(
+        airport,
+        errors,
+        quota_status="pending",
+        refresh_outcome="refresh_in_progress",
+    )
+
+
+def _refresh_ownership_lost_response(airport, previous_snapshot):
+    snapshot, store_error = _read_persistent_snapshot(airport.code)
+    if snapshot is None:
+        snapshot = previous_snapshot
+    error = {
+        "code": "CIRIUM_REFRESH_OWNERSHIP_LOST",
+        "message": "Airport refresh ownership was lost; fetched data was not persisted.",
+    }
+    errors = [error]
+    if store_error:
+        errors.append(store_error)
+    if snapshot:
+        ttl = max(0, settings.CIRIUM_CACHE_TTL_SECONDS)
+        fresh = ttl > 0 and snapshot["snapshot_age_seconds"] < ttl
+        return _snapshot_response(
+            airport,
+            snapshot,
+            snapshot_status="FRESH_CACHED" if fresh else "STALE_CACHED",
+            quota_status="unavailable",
+            errors=errors,
+            refresh_outcome="blocked",
+        )
+    return _unavailable_response(
+        airport,
+        errors,
+        quota_status="unavailable",
+        refresh_outcome="blocked",
+    )
+
+
+def _live_board(
+    airport,
+    *,
+    force_refresh=False,
+    initiator_user_id=None,
+    rate_limit_exempt=False,
+    _refresh_ownership=None,
+    _refresh_limiter=None,
+):
     code = airport.code
     if not airport.iata or airport.type == "closed":
         return _unavailable_response(airport, [{
@@ -385,9 +492,152 @@ def _live_board(airport, *, force_refresh=False):
             refresh_outcome="blocked",
         )
 
-    result = get_airport_board(code)
+    if not isinstance(initiator_user_id, str) or not initiator_user_id.strip():
+        return _rate_limit_blocked_response(
+            airport,
+            snapshot,
+            snapshot_fresh,
+            code="CIRIUM_REFRESH_INITIATOR_REQUIRED",
+            message="An authenticated refresh initiator is required; provider polling was blocked.",
+        )
+
+    if _refresh_ownership is None:
+        try:
+            request_timeout = min(
+                float(getattr(settings, "REQUEST_TIMEOUT_SECONDS", 30)),
+                float(getattr(settings, "CIRIUM_TIMEOUT_SECONDS", 30)),
+            )
+            if not math.isfinite(request_timeout) or request_timeout <= 0:
+                raise ValueError("Cirium request timeout must be positive.")
+            lease_seconds = max(120, math.ceil(request_timeout * 3 + 30))
+            limiter = CiriumRefreshRateLimiter()
+            ownership_decision = limiter.acquire_airport_refresh(
+                getattr(settings, "CIRIUM_VERIFIED_SUBSCRIPTION_ID", None),
+                code,
+                lease_seconds=lease_seconds,
+            )
+        except (RefreshRateLimitUnavailable, TypeError, ValueError):
+            logger.exception(
+                "Could not acquire persistent airport refresh ownership for %s.",
+                code,
+            )
+            return _rate_limit_blocked_response(
+                airport,
+                snapshot,
+                snapshot_fresh,
+                code="CIRIUM_REFRESH_COORDINATION_UNAVAILABLE",
+                message="Persistent airport refresh coordination is unavailable; provider polling was blocked.",
+            )
+
+        if ownership_decision.ownership is None:
+            return _refresh_in_progress_response(
+                airport,
+                snapshot,
+                force_refresh=force_refresh,
+                retry_after_seconds=ownership_decision.retry_after_seconds,
+            )
+
+        ownership = ownership_decision.ownership
+        try:
+            return _live_board(
+                airport,
+                force_refresh=force_refresh,
+                initiator_user_id=initiator_user_id,
+                rate_limit_exempt=rate_limit_exempt,
+                _refresh_ownership=ownership,
+                _refresh_limiter=limiter,
+            )
+        finally:
+            try:
+                ownership.release()
+            except RefreshRateLimitUnavailable:
+                logger.exception(
+                    "Could not release airport refresh ownership for %s; the lease will expire.",
+                    code,
+                )
+
+    ticket = None
+    if not rate_limit_exempt:
+        try:
+            limit, window_seconds = rate_limit_configuration()
+            reservation = _refresh_limiter.reserve(
+                initiator_user_id,
+                limit=limit,
+                window_seconds=window_seconds,
+            )
+        except RefreshRateLimitUnavailable:
+            logger.exception("Could not reserve persistent Cirium refresh allowance for %s.", code)
+            return _rate_limit_blocked_response(
+                airport,
+                snapshot,
+                snapshot_fresh,
+                code="CIRIUM_RATE_LIMIT_UNAVAILABLE",
+                message="Persistent refresh rate limiting is unavailable; provider polling was blocked.",
+            )
+
+        if not reservation.allowed:
+            return _rate_limit_blocked_response(
+                airport,
+                snapshot,
+                snapshot_fresh,
+                code="CIRIUM_USER_RATE_LIMITED",
+                message="This account has reached the live-refresh limit. Use the saved snapshot or retry after the indicated interval.",
+                retry_after_seconds=reservation.retry_after_seconds,
+            )
+
+        ticket = CiriumRefreshReservation(_refresh_limiter, reservation.request_id)
+
+    def mark_request_initiated():
+        _refresh_ownership.renew()
+        if ticket is not None:
+            ticket.mark_initiated()
+        logger.info(
+            "Cirium airport-board refresh initiated user_id=%s airport=%s",
+            initiator_user_id,
+            code,
+        )
+
+    try:
+        result = get_airport_board(
+            code,
+            on_request_reserved=mark_request_initiated,
+        )
+    except Exception:
+        try:
+            if ticket is not None:
+                if ticket.initiated:
+                    ticket.finish("failed")
+                else:
+                    ticket.release_if_not_initiated()
+        except RefreshRateLimitUnavailable:
+            logger.exception("Could not record failed Cirium refresh for %s.", code)
+        logger.exception("Cirium airport-board refresh failed for %s.", code)
+        raise
+
     errors = result.get("errors") if isinstance(result, dict) else None
     errors = errors if isinstance(errors, list) else []
+    refresh_outcome = (
+        "success"
+        if not errors and isinstance(result, dict) and result.get("data_mode") == "live"
+        else "partial"
+        if isinstance(result, dict) and result.get("rows")
+        else "failed"
+    )
+    try:
+        if ticket is not None:
+            if ticket.initiated:
+                ticket.finish(refresh_outcome)
+            else:
+                ticket.release_if_not_initiated()
+    except RefreshRateLimitUnavailable:
+        logger.exception("Could not record Cirium refresh outcome for %s.", code)
+    logger.info(
+        "Cirium airport-board refresh outcome user_id=%s airport=%s outcome=%s",
+        initiator_user_id,
+        code,
+        refresh_outcome,
+    )
+
     error_codes = {item.get("code") for item in errors if isinstance(item, dict)}
     if invalid_snapshot_error:
         if not isinstance(result, dict):
@@ -444,10 +694,12 @@ def _live_board(airport, *, force_refresh=False):
 
     if not errors and isinstance(result, dict) and result.get("data_mode") == "live":
         try:
-            persisted = save_cirium_snapshot(
-                code,
-                result,
-                reject_invalid_rows=bool(invalid_snapshot_error),
+            persisted = _refresh_ownership.run_while_owned(
+                lambda: save_cirium_snapshot(
+                    code,
+                    result,
+                    reject_invalid_rows=bool(invalid_snapshot_error),
+                )
             )
             quota_status, quota_error = _quota_state()
             response_errors = [invalid_snapshot_error] if invalid_snapshot_error else []
@@ -463,6 +715,12 @@ def _live_board(airport, *, force_refresh=False):
                 refresh_attempted=True,
                 refresh_outcome="recovered" if invalid_snapshot_error else "updated",
             )
+        except RefreshRateLimitUnavailable:
+            logger.exception(
+                "Airport refresh ownership was lost before persisting %s.",
+                code,
+            )
+            return _refresh_ownership_lost_response(airport, snapshot)
         except CiriumSnapshotValidationError as exc:
             logger.exception("Cirium response failed snapshot validation for %s.", code)
             validation_error = {
@@ -561,7 +819,13 @@ def _live_board(airport, *, force_refresh=False):
     )
 
 
-def _coalesced_live_board(airport, *, force_refresh=False):
+def _coalesced_live_board(
+    airport,
+    *,
+    force_refresh=False,
+    initiator_user_id=None,
+    rate_limit_exempt=False,
+):
     code = airport.code
     with _cache_lock:
         future = _live_refreshes.get(code)
@@ -574,7 +838,12 @@ def _coalesced_live_board(airport, *, force_refresh=False):
         result["refresh_outcome"] = "coalesced"
         return result
     try:
-        result = _live_board(airport, force_refresh=force_refresh)
+        result = _live_board(
+            airport,
+            force_refresh=force_refresh,
+            initiator_user_id=initiator_user_id,
+            rate_limit_exempt=rate_limit_exempt,
+        )
         future.set_result(deepcopy(result))
         return result
     except BaseException as exc:
@@ -810,16 +1079,33 @@ def assess_snapshot_flight(airport: str, request: SnapshotFlightRiskRequest):
     }
 
 
-@router.post(
-    "/{airport}/refresh",
-    dependencies=[Depends(_require_admin_for_live_refresh)],
-)
-def refresh_board(airport: str, force: bool = Query(default=True)):
+@router.post("/{airport}/refresh")
+def refresh_board(
+    airport: str,
+    force: bool = Query(default=True),
+    current_user: dict = Depends(get_current_user),
+):
     """Refresh provider data subject to the existing TTL, quota, and cooldown gates."""
+    if not isinstance(current_user, dict) or not current_user.get("user_id"):
+        raise HTTPException(status_code=401, detail="Authenticated refresh identity is required.")
     a = resolve(airport)
     if str(settings.DATA_MODE).lower() != "live":
-        return board(airport)
-    return _coalesced_live_board(a, force_refresh=force)
+        result = board(airport)
+    else:
+        force_refresh = force if current_user.get("role") == "admin" else False
+        result = _coalesced_live_board(
+            a,
+            force_refresh=force_refresh,
+            initiator_user_id=current_user["user_id"],
+            rate_limit_exempt=current_user.get("role") == "admin",
+        )
+    logger.info(
+        "Airport-board refresh request user_id=%s airport=%s outcome=%s",
+        current_user["user_id"],
+        a.code,
+        result.get("refresh_outcome", "unknown"),
+    )
+    return result
 
 def board(airport: str, snapshot_only: bool = False):
     a=resolve(airport)
